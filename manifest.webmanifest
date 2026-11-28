@@ -2,7 +2,7 @@
   "id": "./",
   "name": "영상콘텐츠과 통합 대여",
   "short_name": "영상 대여",
-  "description": "연성대학교 영상콘텐츠과 기자재·강의실 대여",
+  "description": "연성대학교 영상콘텐츠과 기자재, 실습 · 강의실 대여",
   "lang": "ko",
   "start_url": "./",
   "scope": "./",

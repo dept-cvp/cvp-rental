@@ -1,6 +1,6 @@
 /* 대여 앱 서비스워커: 빠른 실행(화면 파일 보관)과 푸시 알림 표시 */
 importScripts('config.js');
-const VERSION = 'rental-v2.5.0';
+const VERSION = 'rental-v2.6.0';
 const SHELL = ['./', 'index.html', 'admin.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'manifest-admin.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/admin-192.png', 'icons/admin-apple-touch-icon.png', 'icons/badge-96.png',
   'icons/favicon-48.png', 'icons/admin-favicon-48.png', 'vendor/qrcode.min.js'];
@@ -36,7 +36,7 @@ self.addEventListener('push', e => {
         const j = await res.json(); if (j && j.ok && Array.isArray(j.result)) items = j.result;
       }
     } catch (err) { /* 네트워크 오류여도 아래 기본 알림은 꼭 띄웁니다 */ }
-    if (!items.length) items = [{ title: '대여 앱', body: '새 알림이 있습니다. 눌러서 확인하세요.', url: './#my', tag: 'generic' }];
+    if (!items.length) items = [{ title: '대여 앱', body: '새 알림이 있습니다.', url: './#my', tag: 'generic' }];
     for (const it of items.slice(-4)) {
       await self.registration.showNotification(it.title || '대여 앱', {
         body: it.body || '', tag: it.tag || undefined, renotify: !!it.tag,
