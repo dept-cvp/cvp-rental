@@ -196,3 +196,16 @@ body{padding-bottom:env(safe-area-inset-bottom)}
   .ulist td[colspan]{grid-column:1 / -1;grid-row:auto}
   .wrapf>.grow{min-width:100%}
 }
+/* 관리자: 권한 */
+.tbl.perm tr{cursor:pointer}
+.tbl.perm tr:hover td,.tbl.perm tr.on td{background:var(--card2)}
+.tbl.perm tr.on td:first-child{box-shadow:inset 3px 0 0 var(--acc)}
+.plist{max-height:62vh;overflow:auto;margin-top:8px;padding-right:4px}
+.ptype{font-size:12px;font-weight:700;color:var(--muted);margin:14px 0 2px}
+.pcat{margin-top:8px;padding:6px 0 4px;border-bottom:1px solid var(--line)}
+.pitem{display:flex;gap:10px;align-items:center;padding:6px 6px 6px 26px;border-radius:8px;cursor:pointer;font-size:14px}
+.pitem:hover{background:var(--card2)}
+.pitem.ch{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.pitem.off{opacity:.6}
+.bulk.permbar{top:auto;bottom:0;margin:10px 0 0}
+.subbox{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px;background:var(--bg2)}

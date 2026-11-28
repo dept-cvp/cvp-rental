@@ -53,7 +53,7 @@ function aapi(fn, ...args) {
   return rpc(fn, ADM.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { ADM.token = ''; ADM.me = null; store.set('atoken', ''); viewAdminLogin(); throw new Error('로그인이 만료되었습니다. 다시 로그인해 주세요.'); } throw e; });
 }
 function errMsg(e) { return String((e && e.message) || e || '오류').replace(/^(Error|Exception):\s*/i, ''); }
-function toast(msg, kind, ms) { const el = document.createElement('div'); el.className = 'toast ' + (kind || ''); el.textContent = msg; $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms || 3800); }
+function toast(msg, kind, ms) { const box = $('#toasts'); while (box.children.length >= 3) box.firstChild.remove(); const el = document.createElement('div'); el.className = 'toast ' + (kind || ''); el.textContent = msg; box.appendChild(el); setTimeout(() => el.remove(), ms || 3800); }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast('복사했어요', 'ok'); }
@@ -740,7 +740,7 @@ async function loadCfg() {
   B = { today: c.today, holidays: c.holidays, types: c.types, items: c.items, settings: { appName: c.appName, accentColor: c.accentColor, orgName: (c.settings.find(s => s.key === 'orgName') || {}).value }, labels: c.labelMap };
   LB = c.labelMap; applyTheme();
 }
-const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['items', '📦 품목'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
+const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['perm', '🔐 권한'], ['items', '📦 품목'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
 async function viewAdmin() {
   if (!ADM.token) { viewAdminLogin(); return; }
   V.view = 'admin';
@@ -748,7 +748,7 @@ async function viewAdmin() {
     '<div class="tabs">' + ADMIN_TABS.map(t => '<button class="' + (ADM.tab === t[0] ? 'on' : '') + '" data-act="atab" data-tab="' + t[0] + '">' + t[1] + (t[0] === 'req' && ADM.pending ? ' <span class="dot">' + ADM.pending + '</span>' : '') + '</button>').join('') + '</div><div id="adm"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
   try {
     if (!ADM.cfg || ADM.tab !== 'req') await loadCfg();
-    ({ req: admReq, users: admUsers, items: admItems, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
+    ({ req: admReq, users: admUsers, perm: admPerm, items: admItems, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
   } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); }
 }
 function admBox(h) { const el = $('#adm'); if (el) el.innerHTML = h; }
@@ -820,7 +820,7 @@ async function setStatusFlow(ids, s) {
 // ── 사용자(학과 명단) ──
 async function admUsers() {
   admBox('<div class="loading"><div class="spin"></div>명단 불러오는 중…</div>');
-  try { ADM.users = await aapi('api_adminUsers'); } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); return; }
+  try { setUsers(await aapi('api_adminUsers')); } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); return; }
   drawUsers();
 }
 function drawUsers() {
@@ -830,7 +830,7 @@ function drawUsers() {
     (!f.group || (f.group === '(없음)' ? !u.groups.length : u.groups.indexOf(f.group) >= 0)) && (!f.joined || (f.joined === 'Y') === u.joined));
   const joined = U2.list.filter(u => u.joined).length;
   admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">학과 사용자 명단</b><div class="muted small">등록 ' + U2.list.length + '명 · 가입 ' + joined + '명 · 앱 알림 ' + U2.list.filter(u => u.push).length + '명 — 명단에 있는 학생만 가입할 수 있어요.</div></div>' +
-    '<button class="btn pri" data-act="uimport">📥 명단 가져오기</button><button class="btn" data-act="uedit" data-id="">＋ 한 명 추가</button><button class="btn ghost" data-act="ugroups">권한 그룹 관리</button></div>' +
+    '<button class="btn pri" data-act="uimport">📥 명단 가져오기</button><button class="btn" data-act="uedit" data-id="">＋ 한 명 추가</button><button class="btn ghost" data-act="ugroups">🔐 권한 관리</button></div>' +
     '<div class="row wrapf mt"><input id="uq" placeholder="🔍 학번·이름·이메일" value="' + esc(f.q) + '" style="flex:1;min-width:180px"><div class="segment">' + [['', '전체'], ['Y', '가입'], ['N', '미가입']].map(x => '<button class="' + (f.joined === x[0] ? 'on' : '') + '" data-act="ujoined" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>' +
     '<div class="chips">' + [['', '모든 권한'], ['(없음)', '권한 없음']].concat(U2.groups.map(g => [g.name, g.name + ' ' + g.users])).map(x => '<button class="chip' + (f.group === x[0] ? ' on' : '') + '" data-act="ugroup" data-g="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>' +
     '<div id="ubulk"></div><div class="card scroll"><table class="tbl ulist"><tr><th><input type="checkbox" data-act="uselall" aria-label="전체 선택"></th><th>학번</th><th>이름</th><th>권한 그룹</th><th>가입</th><th>최근 접속</th></tr>' +
@@ -873,7 +873,8 @@ function parseTableClient(values) {
 function loadXlsx() {
   return new Promise((res, rej) => { if (window.XLSX) return res(window.XLSX); const s = document.createElement('script'); s.src = 'vendor/xlsx.full.min.js'; s.onload = () => res(window.XLSX); s.onerror = () => rej(new Error('엑셀 읽기 도구를 불러오지 못했습니다.')); document.head.appendChild(s); });
 }
-function importModal() {
+function importModal(preset) {
+  preset = preset || {};
   const st = { src: 'file', rows: null, preview: null };
   const m = modal('<h2>📥 사용자 명단 가져오기</h2><p class="muted small" style="margin-top:0">학번·이름 두 열이 있으면 됩니다. 첫 줄에 "학번", "이름" 머리글이 있으면 자동으로 찾고, 없으면 첫 두 열을 씁니다.</p>' +
     '<div class="segment" id="imSrc"><button class="on" data-src="file">엑셀 파일</button><button data-src="sheet">구글 시트 주소</button><button data-src="paste">붙여넣기</button></div><div id="imBody" class="mt"></div><div id="imPrev"></div>' +
@@ -887,7 +888,7 @@ function importModal() {
       const groups = groupOptions();
       prev.innerHTML = '<div class="alert ' + (pv.total ? 'ok' : 'bad') + '">읽은 사람 <b>' + pv.total + '명</b> · 새로 추가 ' + pv.fresh + '명 · 이미 있음 ' + pv.existing + '명' + (pv.renamed ? ' (이름 변경 ' + pv.renamed + ')' : '') + (pv.dup ? ' · 중복 ' + pv.dup + '줄' : '') + (pv.invalidCount ? '\n건너뛴 줄 ' + pv.invalidCount + '개: ' + pv.invalid.slice(0, 5).join(', ') : '') + '</div>' +
         (pv.sample.length ? '<div class="small muted">예: ' + pv.sample.map(x => esc(x.studentId + ' ' + x.name)).join(', ') + '</div>' : '') +
-        '<label class="f"><span>이 명단에 줄 권한 그룹</span><div class="checks" id="imGroups">' + groups.map(g => '<label><input type="checkbox" value="' + esc(g[0]) + '">' + esc(g[1]) + '</label>').join('') + '</div><input id="imNewG" class="mt" placeholder="새 그룹 이름(선택) 예) 촬영심화 2027-1"></label>' +
+        '<label class="f"><span>이 명단에 줄 권한 그룹</span><div class="checks" id="imGroups">' + groups.map(g => '<label><input type="checkbox" value="' + esc(g[0]) + '"' + (preset.group === g[0] ? ' checked' : '') + '>' + esc(g[1]) + '</label>').join('') + '</div><input id="imNewG" class="mt" placeholder="새 그룹 이름(선택) 예) 촬영심화 2027-1"></label>' +
         '<label class="f"><span>방식</span><select id="imMode"><option value="add">추가만 — 기존 사람의 권한은 그대로 두고 더하기</option><option value="replace">명단 교체 — 고른 권한을 이 명단에 있는 사람만 갖게 하기</option></select><div class="help">학기마다 이수자 명단을 새로 올릴 때는 "명단 교체"를 쓰세요. 명단에 없는 사람은 그 권한만 빠지고 계정은 남습니다.</div></label>';
       goBtn.disabled = !pv.total;
     } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; goBtn.disabled = true; }
@@ -922,20 +923,164 @@ function importModal() {
     const mode = $('#imMode', m.el).value;
     if (mode === 'replace' && !groups.length) { toast('"명단 교체"는 권한 그룹을 하나 이상 골라야 합니다.', 'bad'); return; }
     goBtn.disabled = true; goBtn.textContent = '가져오는 중…';
-    try { const r = await aapi('api_adminImport', { rows: st.rows, groups: groups, mode: mode }); m.close(); toast('추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.groupRemoved ? ' · 권한 해제 ' + r.groupRemoved + '명' : ''), 'ok', 6000); admUsers(); }
+    try { const r = await aapi('api_adminImport', { rows: st.rows, groups: groups, mode: mode }); m.close(); toast('추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.groupRemoved ? ' · 권한 해제 ' + r.groupRemoved + '명' : ''), 'ok', 6000); ADM.tab === 'perm' ? admPerm() : admUsers(); }
     catch (e) { toast(errMsg(e), 'bad'); goBtn.disabled = false; goBtn.textContent = '가져오기'; }
   };
   drawSrc();
 }
-function groupsModal() {
+// ── 권한(필요 권한) ──
+// 권한을 만들고·고치고·지우며, 권한마다 그 권한이 있어야 빌릴 수 있는 품목을 한 화면에서 고릅니다.
+async function admPerm() {
+  admBox('<div class="loading"><div class="spin"></div>권한 불러오는 중…</div>');
+  try { setUsers(await aapi('api_adminUsers')); } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); return; }
   const G = ADM.users.groups;
-  const m = modal('<h2>권한 그룹 관리</h2><p class="muted small" style="margin-top:0">품목의 "필요 권한"과 사용자의 "권한 그룹"이 맞아야 빌릴 수 있습니다. 이름을 바꾸면 사용자와 품목에 모두 반영됩니다.</p>' +
-    '<table class="tbl"><tr><th>그룹</th><th>사용자</th><th>품목</th><th></th></tr>' + G.map((g, i) => '<tr><td><input data-i="' + i + '" class="gname" value="' + esc(g.name) + '"></td><td>' + g.users + '</td><td>' + g.items + '</td><td class="right"><button class="btn sm ghost" data-gsave="' + i + '">이름 저장</button>' + (isSuper() ? ' <button class="btn sm bad" data-gdel="' + i + '">삭제</button>' : '') + '</td></tr>').join('') + '</table>' +
-    '<div class="row mt"><input id="gNew" placeholder="새 그룹 이름 (예: 드론 교육 이수)"><button class="btn pri" id="gAdd">추가</button></div><div class="acts"><button class="btn ghost" id="gClose">닫기</button></div>');
-  $('#gClose', m.el).onclick = () => { m.close(); admUsers(); };
-  $('#gAdd', m.el).onclick = async () => { const n = $('#gNew', m.el).value.trim(); if (!n) return; try { await aapi('api_adminSaveGroup', { name: n }); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } };
-  $$('[data-gsave]', m.el).forEach(b => { b.onclick = async () => { const i = +b.dataset.gsave; const n = $('.gname[data-i="' + i + '"]', m.el).value.trim(); try { await aapi('api_adminSaveGroup', { name: n, oldName: G[i].name }); toast('저장했습니다.', 'ok'); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } }; });
-  $$('[data-gdel]', m.el).forEach(b => { b.onclick = async () => { const g = G[+b.dataset.gdel]; if (!(await confirmBox('"' + g.name + '" 그룹을 지울까요?\n사용자 ' + g.users + '명과 품목 ' + g.items + '개에서 이 권한이 빠집니다. 품목에서 빠지면 누구나 빌릴 수 있게 됩니다.', { danger: true, ok: '삭제' }))) { groupsModal(); return; } try { await aapi('api_adminDeleteGroup', g.name); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } }; });
+  if (!G.some(g => g.name === ADM.permSel)) ADM.permSel = (G[0] || {}).name || '';
+  permReset(); drawPerm();
+}
+function permReset() {
+  const sel = ADM.permSel;
+  ADM.permOrig = new Set(ADM.cfg.items.filter(i => i.reqTags.indexOf(sel) >= 0).map(i => i.id));
+  ADM.permSet = new Set(ADM.permOrig); ADM.permQ = '';
+}
+function drawPerm() {
+  const G = ADM.users.groups, sel = ADM.permSel;
+  const open = ADM.cfg.items.filter(i => !i.reqTags.length && i.enabled && !i.accOnly);
+  const cur = G.find(g => g.name === sel);
+  admBox('<div class="alert info">품목마다 <b>필요 권한</b>을 붙이면, 그 권한을 가진 학생만 빌릴 수 있어요. 한 품목에 권한이 여러 개면 모두 있어야 합니다. 학생에게 권한을 주는 건 [사용자]에서 하거나, 오른쪽 [명단으로 이 권한 주기]를 쓰세요.</div>' +
+    '<div class="two mt"><div class="card"><h3>권한 목록</h3>' +
+    (G.length ? '<table class="tbl perm">' + G.map((g, i) => '<tr class="' + (g.name === sel ? 'on' : '') + '" data-act="psel" data-g="' + esc(g.name) + '"><td><b>' + esc(g.name) + '</b>' + (g.desc ? '<div class="muted small">' + esc(g.desc) + '</div>' : '') + '</td><td class="small muted" style="white-space:nowrap">사용자 ' + g.users + '명<br>품목 ' + g.items + '개</td><td class="right"><button class="btn sm ghost" data-act="pedit" data-i="' + i + '">수정</button></td></tr>').join('') + '</table>' : '<div class="muted">아직 권한이 없습니다. 아래에서 만들어 주세요.</div>') +
+    '<div class="mt2"><b class="small">＋ 새 권한 만들기</b><input id="pNew" class="mt" placeholder="권한 이름 (예: 드론 교육 이수)"><input id="pNewDesc" class="mt" placeholder="설명(선택) 예: 2026-1학기 드론 안전교육 수료자"><button class="btn pri block mt" data-act="padd">권한 만들기</button></div>' +
+    '<div class="help mt">권한이 하나도 없는 품목 ' + open.length + '개는 명단의 모든 학생이 빌릴 수 있어요.</div></div>' +
+    '<div class="card">' + (cur ? '<h3 style="margin-top:0">「' + esc(sel) + '」 권한</h3>' +
+      '<div class="segment"><button class="' + (ADM.permView !== 'users' ? 'on' : '') + '" data-act="pview" data-v="items">필요한 품목 ' + ADM.permSet.size + '</button><button class="' + (ADM.permView === 'users' ? 'on' : '') + '" data-act="pview" data-v="users">가진 학생 ' + cur.users + '</button></div>' +
+      (ADM.permView === 'users' ? permUsersHTML(cur) :
+        '<p class="small muted">체크한 품목은 이 권한이 있어야 빌릴 수 있어요.</p>' +
+        '<input id="pq" placeholder="🔍 품목 이름·분류 검색" value="' + esc(ADM.permQ || '') + '"><div id="plist" class="plist"></div>' +
+        '<div class="bulk permbar row wrapf"><span id="pdiff" class="grow small"></span><button class="btn sm ghost" data-act="preset">되돌리기</button><button class="btn sm pri" data-act="psave">저장</button></div>')
+      : '<div class="empty">왼쪽에서 권한을 고르거나 새로 만들어 주세요.</div>') + '</div></div>');
+  if (ADM.permView === 'users') { const uq = $('#puq'); if (uq) uq.oninput = () => { ADM.permUQ = uq.value; drawPusers(); }; drawPusers(); return; }
+  const q = $('#pq'); if (q) q.oninput = () => { ADM.permQ = q.value; drawPlist(); };
+  drawPlist();
+}
+function drawPlist() {
+  const box = $('#plist'); if (!box) return;
+  const sel = ADM.permSel, set = ADM.permSet, q = (ADM.permQ || '').trim().toLowerCase();
+  let h = '';
+  allTypes().forEach(t => {
+    const its = ADM.cfg.items.filter(i => i.typeId === t.id && (!q || (i.name + ' ' + i.category + ' ' + i.desc).toLowerCase().indexOf(q) >= 0));
+    if (!its.length) return;
+    h += '<div class="ptype">' + esc(t.icon + ' ' + t.name) + '</div>';
+    const cats = []; its.forEach(i => { const c = i.accOnly ? '부속 기자재' : (i.category || '분류 없음'); if (cats.indexOf(c) < 0) cats.push(c); });
+    cats.forEach(c => {
+      const ci = its.filter(i => (i.accOnly ? '부속 기자재' : (i.category || '분류 없음')) === c);
+      const all = ci.every(i => set.has(i.id)), some = ci.some(i => set.has(i.id));
+      h += '<div class="pcat"><label class="check" style="margin:0"><input type="checkbox" data-act="pcat" data-ids="' + esc(ci.map(i => i.id).join(',')) + '"' + (all ? ' checked' : '') + (some && !all ? ' data-mixed="1"' : '') + '><b>' + esc(c) + '</b> <span class="muted small">' + ci.filter(i => set.has(i.id)).length + '/' + ci.length + '</span></label></div>' +
+        ci.map(i => {
+          const others = i.reqTags.filter(x => x !== sel);
+          const ch = set.has(i.id) !== ADM.permOrig.has(i.id);
+          return '<label class="pitem' + (ch ? ' ch' : '') + (i.enabled ? '' : ' off') + '"><input type="checkbox" data-act="pitem" data-id="' + esc(i.id) + '"' + (set.has(i.id) ? ' checked' : '') + '><span class="grow">' + esc(i.name) + (i.enabled ? '' : ' <span class="pill mute">숨김</span>') + '</span>' +
+            (others.length ? '<span class="groupchips">' + others.map(x => '<span class="gchip">' + esc(x) + '</span>').join('') + '</span>' : '') + '</label>';
+        }).join('');
+    });
+  });
+  box.innerHTML = h || '<div class="muted small mt">검색 결과가 없습니다.</div>';
+  $$('[data-mixed]', box).forEach(x => { x.indeterminate = true; });
+  drawPdiff();
+}
+function permDiff() {
+  const add = [], rem = [];
+  ADM.permSet.forEach(id => { if (!ADM.permOrig.has(id)) add.push(id); });
+  ADM.permOrig.forEach(id => { if (!ADM.permSet.has(id)) rem.push(id); });
+  return { add: add, rem: rem };
+}
+function drawPdiff() {
+  const el = $('#pdiff'); if (!el) return;
+  const d = permDiff();
+  el.innerHTML = '선택 <b>' + ADM.permSet.size + '개</b>' + (d.add.length || d.rem.length ? ' · <span style="color:var(--acc)">추가 ' + d.add.length + ' · 해제 ' + d.rem.length + ' (저장 전)</span>' : '');
+}
+async function permSave(el) {
+  const sel = ADM.permSel, d = permDiff();
+  if (!d.add.length && !d.rem.length) { toast('바뀐 내용이 없습니다.'); return; }
+  const byId = id => ADM.cfg.items.find(i => i.id === id);
+  const freed = d.rem.map(byId).filter(i => i && i.reqTags.filter(x => x !== sel).length === 0);
+  const custom = d.add.concat(d.rem).map(byId).filter(i => i && i.eligText && i.eligText !== i.reqTags.join(' + '));
+  let msg = '「' + sel + '」 권한을 ' + (d.add.length ? d.add.length + '개 품목에 붙이고' : '') + (d.add.length && d.rem.length ? ', ' : '') + (d.rem.length ? d.rem.length + '개 품목에서 뺍니다' : '') + '.';
+  if (freed.length) msg += '\n\n아래 ' + freed.length + '개는 남은 권한이 없어 명단의 모든 학생이 빌릴 수 있게 됩니다.\n' + freed.slice(0, 8).map(i => '· ' + i.name).join('\n') + (freed.length > 8 ? '\n…' : '');
+  if (custom.length) msg += '\n\n바뀐 품목 중 ' + custom.length + '개는 따로 적어 둔 권한 안내 문구가 있어요. 저장하면 안내 문구가 권한 이름으로 바뀝니다.';
+  if (!(await confirmBox(msg, { title: '필요 권한 저장', ok: '저장' }))) return;
+  el.disabled = true; el.textContent = '저장 중…';
+  try {
+    try { await aapi('api_adminSetGroupItems', sel, Array.from(ADM.permSet)); }
+    catch (e) {
+      if (!/알 수 없는 요청/.test(errMsg(e))) throw e;
+      // 서버 코드가 예전 버전이면 품목을 하나씩 저장합니다(느리지만 같은 결과).
+      const ids = d.add.concat(d.rem); let n = 0;
+      for (const id of ids) {
+        const it = byId(id); if (!it) continue;
+        const tags = d.add.indexOf(id) >= 0 ? it.reqTags.concat([sel]) : it.reqTags.filter(x => x !== sel);
+        await aapi('api_adminSaveItem', Object.assign({}, it, { reqTags: tags, eligText: '' }));
+        el.textContent = '저장 중… ' + (++n) + '/' + ids.length;
+      }
+    }
+    toast('저장했습니다. 학생 앱을 다시 열면 반영됩니다.', 'ok');
+    await loadCfg(); await admPerm();
+  } catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; el.textContent = '저장'; }
+}
+function setUsers(u) { ADM.users = u; ADM.usersAt = Date.now(); return u; }
+function permUsersHTML(cur) {
+  const sel = cur.name;
+  const others = ADM.users.list.filter(u => u.groups.indexOf(sel) < 0);
+  const items = ADM.cfg.items.filter(i => i.reqTags.indexOf(sel) >= 0);
+  return '<p class="small muted">이 권한이 있는 학생만 ' + (items.length ? '아래 품목' + (items.length > 3 ? ' ' + items.length + '개' : '') + '을 빌릴 수 있어요: ' + esc(items.slice(0, 3).map(i => i.name).join(', ')) + (items.length > 3 ? ' 등' : '') : '이 권한이 붙은 품목을 빌릴 수 있어요. 아직 붙은 품목은 없습니다.') + '</p>' +
+    '<div class="subbox"><b class="small">📥 엑셀·구글 시트 명단으로 추가</b><div class="help" style="margin-top:2px">학번·이름 명단을 올리면 이 권한이 체크된 상태로 열려요. 명단에 없던 학생은 새로 등록됩니다.</div><button class="btn sm pri mt" data-act="pimport">명단 파일·시트 불러오기</button></div>' +
+    '<div class="subbox"><b class="small">＋ 한 명씩 추가</b><div class="row wrapf mt"><input id="pAddSid" list="pRoster" placeholder="학번 또는 이름" style="flex:1;min-width:150px" autocomplete="off"><input id="pAddName" placeholder="이름 (명단에 없을 때만)" style="flex:1;min-width:130px"><button class="btn" data-act="paddu">추가</button></div>' +
+    '<datalist id="pRoster">' + others.slice(0, 3000).map(u => '<option value="' + esc(u.studentId) + ' ' + esc(u.name) + '"></option>').join('') + '</datalist>' +
+    '<div class="help">명단에 있는 학생은 학번이나 이름을 입력해 목록에서 고르면 됩니다. 명단에 없는 학번이면 이름을 함께 넣어 새로 등록해요.</div></div>' +
+    '<input id="puq" class="mt" placeholder="🔍 이 권한이 있는 학생 검색" value="' + esc(ADM.permUQ || '') + '"><div id="pubulk"></div><div id="pulist"></div>';
+}
+function drawPusers() {
+  const box = $('#pulist'); if (!box) return;
+  const sel = ADM.permSel, q = (ADM.permUQ || '').trim().toLowerCase();
+  ADM.pusel = ADM.pusel || new Set();
+  const list = ADM.users.list.filter(u => u.groups.indexOf(sel) >= 0 && (!q || (u.studentId + ' ' + u.name).toLowerCase().indexOf(q) >= 0));
+  box.innerHTML = list.length ? '<table class="tbl mt"><tr><th style="width:28px"></th><th>학번</th><th>이름</th><th>가입</th><th></th></tr>' + list.slice(0, 500).map(u => '<tr class="' + (u.active ? '' : 'off') + '"><td><input type="checkbox" data-act="pusel" data-id="' + esc(u.studentId) + '"' + (ADM.pusel.has(u.studentId) ? ' checked' : '') + ' aria-label="선택"></td><td>' + esc(u.studentId) + '</td><td>' + esc(u.name) + (u.active ? '' : ' <span class="pill mute">중지</span>') + '</td><td class="small">' + (u.joined ? '✅' : '<span class="muted">미가입</span>') + '</td><td class="right"><button class="btn sm ghost" data-act="pdelu" data-id="' + esc(u.studentId) + '">빼기</button></td></tr>').join('') + '</table>' + (list.length > 500 ? '<p class="help">앞 500명만 보입니다. 검색으로 좁혀 주세요.</p>' : '')
+    : '<div class="muted small mt">' + (q ? '검색 결과가 없습니다.' : '아직 이 권한이 있는 학생이 없습니다. 위에서 명단을 올리거나 한 명씩 추가해 주세요.') + '</div>';
+  const n = Array.from(ADM.pusel).filter(id => list.some(u => u.studentId === id)).length;
+  $('#pubulk').innerHTML = n ? '<div class="bulk row wrapf mt" style="top:auto;position:static"><b class="grow">' + n + '명 선택</b><button class="btn sm bad" data-act="pdelsel">이 권한 빼기</button><button class="btn sm ghost" data-act="puselnone">선택 해제</button></div>' : '';
+}
+async function permUsersChanged(msg) {
+  toast(msg, 'ok'); ADM.pusel = new Set();
+  setUsers(await aapi('api_adminUsers')); drawPerm();
+}
+function eligibleCount(it) {
+  if (!ADM.users) return null;
+  return ADM.users.list.filter(u => u.active && it.reqTags.every(t => u.groups.indexOf(t) >= 0)).length;
+}
+async function makeItemOnlyPerm(id) {
+  const it = ADM.cfg.items.find(i => i.id === id); if (!it) return;
+  const name = (it.name + ' 대여').replace(/,/g, '·').slice(0, 40);
+  if (it.reqTags.indexOf(name) >= 0) { closeModal(); goPermUsers(name); return; }
+  if (!(await confirmBox('「' + name + '」 권한을 만들어 이 품목에 붙입니다.\n그다음부터는 이 권한을 받은 학생만 「' + it.name + '」을 빌릴 수 있어요.' + (it.reqTags.length ? '\n기존 필요 권한(' + it.reqTags.join(' + ') + ')도 함께 있어야 합니다.' : '') + '\n\n이어서 학생 명단을 넣는 화면으로 이동합니다.', { title: '이 품목 전용 권한', ok: '만들기' }))) { editItem(id); return; }
+  try {
+    await aapi('api_adminSaveGroup', { name: name, desc: it.name + ' 전용' });
+    await aapi('api_adminSaveItem', Object.assign({}, it, { reqTags: it.reqTags.concat([name]), eligText: '' }));
+    await loadCfg(); goPermUsers(name);
+    toast('「' + name + '」 권한을 만들었어요. 빌릴 수 있는 학생을 추가해 주세요.', 'ok', 6000);
+  } catch (e) { toast(errMsg(e), 'bad'); }
+}
+function goPermUsers(g) { ADM.permSel = g; ADM.permView = 'users'; ADM.permUQ = ''; ADM.tab = 'perm'; viewAdmin(); }
+function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''; }
+function editGroup(i) {
+  const g = ADM.users.groups[i]; if (!g) return;
+  formModal('권한 수정', [
+    { k: 'name', label: '권한 이름', req: true, help: '이름을 바꾸면 이 권한을 가진 사용자와 품목에 모두 반영됩니다. 쉼표(,)는 쓸 수 없어요.' },
+    { k: 'desc', label: '설명(선택)', ph: '예: 2026-1학기 촬영심화 수강생' },
+  ], { name: g.name, desc: g.desc }, {
+    desc: '사용자 ' + g.users + '명 · 품목 ' + g.items + '개에 쓰이고 있어요.',
+    onSave: async x => { await aapi('api_adminSaveGroup', { name: x.name, oldName: g.name, desc: x.desc, order: i + 1 }); ADM.permSel = x.name; await loadCfg(); await admPerm(); },
+    onDelete: isSuper() ? async () => { await aapi('api_adminDeleteGroup', g.name); ADM.permSel = ''; await loadCfg(); await admPerm(); } : null,
+    deleteMsg: '「' + g.name + '」 권한을 지울까요?\n사용자 ' + g.users + '명과 품목 ' + g.items + '개에서 이 권한이 빠집니다. 다른 권한이 없는 품목은 누구나 빌릴 수 있게 됩니다.',
+  });
 }
 
 // ── 품목 ──
@@ -946,7 +1091,7 @@ function itemDefs(typeId) {
     { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set(ADM.cfg.items.map(i => i.category).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈)' },
     { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
     { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
-    { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한 그룹이 없습니다. [사용자 → 권한 그룹 관리]에서 만드세요.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있어요.' },
+    { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한이 없습니다. [권한] 메뉴에서 만드세요.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있어요. 여러 품목을 한꺼번에 정하려면 [권한] 메뉴를 쓰세요.' },
     { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 촬영기초 이수 + 촬영심화 수강', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
     { k: 'accessories', label: '함께 고를 수 있는 부속품', kind: 'multi', options: accs.map(a => [a.id, a.name]), empty: '같은 유형의 "부속 전용" 품목을 먼저 만들면 여기서 고를 수 있어요.' },
     { k: 'accOnly', label: '부속 전용 품목', kind: 'yn', on: '목록에는 숨기고 본품 신청 때만 선택 (배터리 등)' },
@@ -957,14 +1102,21 @@ function admItems() {
   const tid = ADM.itemType || (allTypes()[0] || {}).id; ADM.itemType = tid;
   const list = ADM.cfg.items.filter(i => i.typeId === tid);
   admBox('<div class="row wrapf"><div class="chips grow" style="margin:0">' + allTypes().map(t => '<button class="chip' + (t.id === tid ? ' on' : '') + '" data-act="aitype" data-id="' + esc(t.id) + '">' + esc(t.icon + ' ' + t.name) + '</button>').join('') + '</div><button class="btn pri" data-act="aitem" data-id="">＋ 품목 추가</button></div>' +
-    '<div class="card mt scroll"><table class="tbl"><tr><th>이름</th><th>분류</th><th>수량</th><th>1인 최대</th><th>필요 권한</th><th>상태</th></tr>' +
-    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute">부속</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="6" class="muted">품목이 없습니다.</td></tr>') +
+    '<div class="card mt scroll"><table class="tbl"><tr><th>이름</th><th>분류</th><th>수량</th><th>1인 최대</th><th>필요 권한</th><th>빌릴 수 있는 학생</th><th>상태</th></tr>' +
+    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute">부속</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td class="small">' + (eligibleCount(i) == null ? '<span class="muted">…</span>' : eligibleCount(i) + '명') + '</td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted">품목이 없습니다.</td></tr>') +
     '</table></div><p class="help">행을 누르면 수정할 수 있어요. 여러 개를 한꺼번에 고치려면 <a href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 "품목" 시트</a>에서 직접 편집해도 됩니다.</p>');
+  if (!ADM.users || Date.now() - (ADM.usersAt || 0) > 60000) aapi('api_adminUsers').then(u => { setUsers(u); if (ADM.tab === 'items' && !$('#modal:not([hidden])')) admItems(); }).catch(() => { });
 }
 function editItem(id) {
   const it = ADM.cfg.items.find(i => i.id === id) || { typeId: ADM.itemType, enabled: true, total: 1, maxPer: 0, reqTags: [] };
   const v = Object.assign({}, it, { reqTags: it.reqTags || [], accessories: it.accessories || [], eligText: it.eligText === (it.reqTags || []).join(' + ') ? '' : it.eligText });
+  const n = id ? eligibleCount(it) : null;
+  const extra = id ? '<div class="subbox"><b>👥 이 품목을 빌릴 수 있는 학생' + (n == null ? '' : ' ' + n + '명') + '</b>' +
+    '<div class="help" style="margin-top:2px">' + (it.reqTags.length ? '필요 권한 ' + esc(it.reqTags.join(' + ')) + '을(를) 모두 가진 학생입니다. 권한별로 학생을 엑셀·구글 시트 명단이나 한 명씩 추가할 수 있어요.' : '필요 권한이 없어 명단의 모든 학생이 빌릴 수 있어요. 정해진 학생만 빌리게 하려면 전용 권한을 만드세요.') + '</div>' +
+    '<div class="row wrapf mt">' + it.reqTags.map(g => '<button type="button" class="btn sm ghost" data-act="pgo" data-g="' + esc(g) + '">「' + esc(g) + '」 학생 관리 →</button>').join('') +
+    '<button type="button" class="btn sm" data-act="pown" data-id="' + esc(id) + '">＋ 이 품목 전용 권한 만들기</button></div></div>' : '';
   formModal(id ? '품목 수정' : '새 품목', itemDefs(v.typeId), v, {
+    extra: extra,
     onSave: async x => { await aapi('api_adminSaveItem', x); await loadCfg(); admItems(); },
     onDelete: id ? async () => { await aapi('api_adminDeleteItem', id); await loadCfg(); admItems(); } : null,
   });
@@ -1193,7 +1345,59 @@ const ACT = {
   adel: async el => { if (!(await confirmBox(el.dataset.id + ' 기록을 완전히 삭제할까요? 되돌릴 수 없습니다.', { danger: true, ok: '삭제' }))) return; try { await aapi('api_adminDeleteRequests', [el.dataset.id]); toast('삭제했습니다.', 'ok'); loadAdmReq(); } catch (e) { toast(errMsg(e), 'bad'); } },
   // 사용자
   uimport: () => importModal(),
-  ugroups: () => groupsModal(),
+  ugroups: () => { ADM.tab = 'perm'; viewAdmin(); },
+  psel: (el, e) => { if (e.target.closest('button')) return; const d = permDiff(); const go = () => { ADM.permSel = el.dataset.g; permReset(); drawPerm(); }; if (el.dataset.g === ADM.permSel) return; if (d.add.length || d.rem.length) confirmBox('저장하지 않은 변경(추가 ' + d.add.length + ' · 해제 ' + d.rem.length + ')이 있어요. 버리고 다른 권한으로 갈까요?', { ok: '버리고 이동' }).then(ok => { if (ok) go(); }); else go(); },
+  pedit: el => editGroup(Number(el.dataset.i)),
+  padd: async el => {
+    const n = $('#pNew').value.trim(), desc = $('#pNewDesc').value.trim();
+    if (!n) { toast('권한 이름을 입력해 주세요.', 'bad'); return; }
+    if (ADM.users.groups.some(g => g.name === n)) { toast('같은 이름의 권한이 이미 있습니다.', 'bad'); return; }
+    el.disabled = true;
+    try { await aapi('api_adminSaveGroup', { name: n, desc: desc, order: ADM.users.groups.length + 1 }); ADM.permSel = n; toast('「' + n + '」 권한을 만들었어요. 이제 필요한 품목을 체크하고 저장하세요.', 'ok', 6000); await loadCfg(); await admPerm(); }
+    catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; }
+  },
+  pitem: el => { el.checked ? ADM.permSet.add(el.dataset.id) : ADM.permSet.delete(el.dataset.id); el.closest('.pitem').classList.toggle('ch', el.checked !== ADM.permOrig.has(el.dataset.id)); drawPlist(); },
+  pcat: el => { const ids = el.dataset.ids.split(','); const on = !!el.checked; ids.forEach(id => { on ? ADM.permSet.add(id) : ADM.permSet.delete(id); }); drawPlist(); },
+  preset: () => { permReset(); drawPerm(); },
+  psave: el => permSave(el),
+  pusers: () => { ADM.uf.group = ADM.permSel; ADM.uf.q = ''; ADM.uf.joined = ''; ADM.tab = 'users'; viewAdmin(); },
+  pimport: () => importModal({ group: ADM.permSel }),
+  pview: el => { ADM.permView = el.dataset.v; drawPerm(); },
+  paddu: async el => {
+    const g = ADM.permSel; const raw = $('#pAddSid').value.trim(); const nm = $('#pAddName').value.trim();
+    let sid = raw.split(/\s+/)[0] || '';
+    let u = ADM.users.list.find(x => x.studentId === sid);
+    if (!u && raw) { const byName = ADM.users.list.filter(x => x.name.replace(/\s/g, '') === raw.replace(/\s/g, '')); if (byName.length === 1) { u = byName[0]; sid = u.studentId; } else if (byName.length > 1) { toast('같은 이름이 ' + byName.length + '명 있어요. 목록에서 학번으로 골라 주세요.', 'bad'); return; } }
+    if (!sid) { toast('학번이나 이름을 입력해 주세요.', 'bad'); return; }
+    el.disabled = true;
+    try {
+      if (u) {
+        if (u.groups.indexOf(g) >= 0) { toast(u.name + '(' + u.studentId + ')은 이미 이 권한이 있어요.'); el.disabled = false; return; }
+        await aapi('api_adminUserGroups', [u.studentId], [g], []);
+        await permUsersChanged(u.name + '(' + u.studentId + ')에게 「' + g + '」 권한을 줬어요.');
+      } else {
+        if (!/^[A-Za-z0-9-]{3,20}$/.test(sid)) { toast('명단에 없는 학번이에요. 학번을 확인해 주세요.', 'bad'); el.disabled = false; return; }
+        if (!nm) { toast('명단에 없는 학번이에요. 이름도 함께 입력하면 새로 등록하고 권한을 줍니다.', 'bad'); el.disabled = false; $('#pAddName').focus(); return; }
+        if (!(await confirmBox(sid + ' ' + nm + ' 학생은 명단에 없어요.\n명단에 새로 등록하고 「' + g + '」 권한을 줄까요?', { ok: '등록하고 추가' }))) { el.disabled = false; return; }
+        await aapi('api_adminSaveUser', { studentId: sid, name: nm, groups: [g], active: true, memo: '' });
+        await permUsersChanged(nm + '(' + sid + ')을 명단에 등록하고 권한을 줬어요.');
+      }
+    } catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; }
+  },
+  pusel: el => { ADM.pusel = ADM.pusel || new Set(); el.checked ? ADM.pusel.add(el.dataset.id) : ADM.pusel.delete(el.dataset.id); drawPusers(); },
+  puselnone: () => { ADM.pusel = new Set(); drawPusers(); },
+  pdelu: async el => {
+    const u = ADM.users.list.find(x => x.studentId === el.dataset.id); const g = ADM.permSel;
+    if (!(await confirmBox((u ? u.name + '(' + u.studentId + ')' : el.dataset.id) + '에게서 「' + g + '」 권한을 뺄까요?\n명단과 계정은 그대로 남아요.', { ok: '권한 빼기' }))) return;
+    try { await aapi('api_adminUserGroups', [el.dataset.id], [], [g]); await permUsersChanged('권한을 뺐어요.'); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  pdelsel: async () => {
+    const ids = Array.from(ADM.pusel); const g = ADM.permSel;
+    if (!(await confirmBox(ids.length + '명에게서 「' + g + '」 권한을 뺄까요?\n명단과 계정은 그대로 남아요.', { ok: ids.length + '명 권한 빼기', danger: true }))) return;
+    try { await aapi('api_adminUserGroups', ids, [], [g]); await permUsersChanged(ids.length + '명에게서 권한을 뺐어요.'); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  pgo: el => { closeModal(); goPermUsers(el.dataset.g); },
+  pown: el => { closeModal(); makeItemOnlyPerm(el.dataset.id); },
   uedit: el => editUser(el.dataset.id),
   ujoined: el => { ADM.uf.joined = el.dataset.v; drawUsers(); },
   ugroup: el => { ADM.uf.group = el.dataset.g; drawUsers(); },
