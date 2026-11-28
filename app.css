@@ -223,3 +223,4 @@ body{padding-bottom:env(safe-area-inset-bottom)}
 .decision.cond{background:color-mix(in srgb,var(--warn) 12%,transparent);border:1px solid var(--warn)}
 .decision.rej{background:color-mix(in srgb,var(--bad) 12%,transparent);border:1px solid var(--bad)}
 .alert.special{white-space:pre-line}
+.alert.friret{background:color-mix(in srgb,#5b8def 14%,transparent);border:1px solid #5b8def;color:#cfe0ff}
