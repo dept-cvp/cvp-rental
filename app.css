@@ -224,3 +224,8 @@ body{padding-bottom:env(safe-area-inset-bottom)}
 .decision.rej{background:color-mix(in srgb,var(--bad) 12%,transparent);border:1px solid var(--bad)}
 .alert.special{white-space:pre-line}
 .alert.friret{background:color-mix(in srgb,#5b8def 14%,transparent);border:1px solid #5b8def;color:#cfe0ff}
+/* 개인·팀 프로젝트 */
+.projbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0 4px}
+.projbar .pl{font-weight:700;font-size:14px}
+.projbar .small{color:var(--muted)}
+#projCard .projbar{margin:0}
