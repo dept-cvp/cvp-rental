@@ -1310,6 +1310,7 @@ function typeDefs() {
   return [
     { k: 'name', label: '유형 이름(메뉴 이름)', req: true, ph: '예) 사물함 대여, 노트북 대여, 스튜디오 예약' }, { k: 'icon', label: '아이콘(이모지)', ph: '📦', help: '메뉴에 표시됩니다.' },
     { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
+    { k: 'notice', label: '신청 화면 안내문', kind: 'textarea', rows: 2, help: '학생 앱 목록 위 노란 상자에 보입니다. 비우고 저장하면 노란 상자가 사라집니다.' },
     { k: 'mode', label: '방식', kind: 'select', options: [['days', '기간 대여 — 시작일~반납일 (물품)'], ['hours', '시간 예약 — 하루 중 시간대 (공간)']] },
     { k: 'cart', label: '신청함', kind: 'yn', on: '여러 품목을 담아 한 번에 신청' },
     { k: 'applyDays', label: '신청 받는 요일', kind: 'days', help: '아무것도 고르지 않으면 매일 신청 가능' },
@@ -1323,7 +1324,6 @@ function typeDefs() {
     { k: 'maxDays', label: '최대 대여 일수(평일 기준)', kind: 'number', def: 0, help: '0이면 제한 없음. 넘으면 별도 승인 필요 신청으로 접수됩니다.' },
     { k: 'weekendRule', label: '주말 규칙', kind: 'yn', on: '금요일 반출은 일반 신청 — 당일 반납이 아니면 "월요일 오전 반납 필수" 안내 (그 밖에 주말을 끼면 별도 승인 필요)', help: '월요일이 휴일이면 다음 평일 오전 반납으로 안내합니다. 안내 문구는 [메뉴·문구]에서 바꿀 수 있습니다.' },
     { k: 'defaultStart', label: '기본 시작 시각', kind: 'time', def: '09:00' }, { k: 'defaultEnd', label: '기본 종료(반납) 시각', kind: 'time', def: '18:00' },
-    { k: 'notice', label: '신청 화면 안내문', kind: 'textarea' },
     { k: 'enabled', label: '사용', kind: 'yn', on: '앱 메뉴에 보이기', def: true }, { k: 'order', label: '메뉴 순서', kind: 'number' },
   ];
 }
