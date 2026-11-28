@@ -216,3 +216,10 @@ body{padding-bottom:env(safe-area-inset-bottom)}
 .alarm .x{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:2px 6px}
 @keyframes alarmIn{from{transform:translateY(-10px);opacity:0}to{transform:none;opacity:1}}
 .alert.restrict{margin:8px 0 0}
+/* 별도 승인 · 조건부 승인 · 반려 */
+.btn.warnb{background:color-mix(in srgb,var(--warn) 18%,transparent);border-color:var(--warn);color:#ffd58f}
+.decision{border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px;white-space:pre-line}
+.decision b{display:block;margin-bottom:2px}
+.decision.cond{background:color-mix(in srgb,var(--warn) 12%,transparent);border:1px solid var(--warn)}
+.decision.rej{background:color-mix(in srgb,var(--bad) 12%,transparent);border:1px solid var(--bad)}
+.alert.special{white-space:pre-line}
