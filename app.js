@@ -257,24 +257,36 @@ function cart() { return store.get('cart', []); }
 function setCart(c) { store.set('cart', c); renderNav(); }
 function sig(r) { return r.status + ':' + (r.notices || []).length; }
 function unseenCount() { const seen = store.get('seen', {}); return MY.list.filter(r => seen[r.id] !== undefined && seen[r.id] !== sig(r)).length; }
+const TYPE_COLORS = ['#ff9f43', '#4dabf7', '#b197fc', '#38d9a9']; // 대여 유형 버튼 색 (순서대로)
 function renderNav() {
   const nav = $('#nav');
   if (MODE === 'admin' || !B || !ME || ['install', 'login', 'join'].indexOf(V.view) >= 0) { nav.innerHTML = ''; return; }
   const on = v => V.view === v ? ' class="on"' : '';
-  let h = (B.types || []).map(t => '<button data-act="type" data-id="' + esc(t.id) + '"' + ((['list', 'item', 'apply', 'project', 'team'].indexOf(V.view) >= 0 && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' class="on"' : '') + '>' + esc(t.icon) + ' ' + esc(t.name) + '</button>').join('');
+  const ts = B.types || [];
+  const tabs = ts.map((t, i) => '<button class="tnav' + ((['list', 'item', 'apply', 'project', 'team'].indexOf(V.view) >= 0 && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' on' : '') + '" style="--tc:' + TYPE_COLORS[i % TYPE_COLORS.length] + '" data-act="type" data-id="' + esc(t.id) + '"><span class="ti">' + esc(t.icon) + '</span> ' + esc(t.name) + '</button>').join('');
+  let h = '';
   if (yes(L('show.board', 'Y'))) h += '<button data-act="nav" data-view="board"' + on('board') + '>📅 ' + esc(L('nav.board')) + '</button>';
   const n = unseenCount();
   h += '<button data-act="nav" data-view="my"' + on('my') + '>🔔 ' + esc(L('nav.my')) + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
   if (yes(L('show.guide', 'Y'))) h += '<button data-act="nav" data-view="guide"' + on('guide') + '>📖 ' + esc(L('nav.guide')) + '</button>';
   if ((B.types || []).some(t => t.cart)) { const c = cart().length; h += '<button data-act="nav" data-view="cart"' + on('cart') + '>🧺 ' + esc(L('nav.cart')) + (c ? '<span class="dot soft">' + c + '</span>' : '') + '</button>'; }
   h += '<button data-act="nav" data-view="account"' + on('account') + '>👤 ' + esc(L('nav.account')) + '</button>';
-  nav.innerHTML = h;
+  nav.innerHTML = '<div class="navtypes" style="--n:' + Math.max(1, ts.length) + '">' + tabs + '</div><div class="navrest">' + h + '</div>';
+}
+function kstNow() { const d = new Date(Date.now() + 9 * 3600e3).toISOString(); return { k: d.slice(0, 10), hm: d.slice(11, 16) }; }
+function applyOpenNow(t) { // 서버의 신청 가능 요일·시간 규칙과 같습니다.
+  if (!t || !Array.isArray(t.applyDays)) return !t || t.applyOpen !== false;
+  const n = kstNow();
+  if (t.applyDays.length && (t.applyDays.indexOf(dowOf(n.k)) < 0 || (B.holidays || {})[n.k])) return false;
+  if (t.applyFrom && n.hm < t.applyFrom) return false;
+  if (t.applyTo && n.hm > t.applyTo) return false;
+  return true;
 }
 function typeNotice(t, open) {
   let h = '';
   if (t.restriction) h += '<div class="alert bad">🚫 ' + esc(t.restriction) + '<div class="small">제한 기간에는 이 대여를 신청할 수 없습니다. 현황은 볼 수 있습니다.</div></div>';
   if (t.notice) h += '<div class="notice">' + esc(t.notice) + '</div>';
-  if (open !== undefined ? !open : !t.applyOpen) h += '<div class="alert bad">⏰ 지금은 신청 시간이 아닙니다. ' + esc(t.applyMsg || '') + '</div>';
+  if (open !== undefined ? !open : !applyOpenNow(t)) h += '<div class="alert bad">⏰ 지금은 신청 시간이 아닙니다. ' + esc(t.applyMsg || '') + '</div>';
   return h;
 }
 function viewConfigError() {
@@ -285,9 +297,10 @@ function viewFatal(e) {
 }
 
 /* ═════════ 설치 안내 ═════════ */
+const INSTALL_NAME = '영상콘텐츠과 통합 대여 시스템'; // 설치되는 앱 이름 (관리자 설정과 상관없이 고정)
 const SHARE_SVG = '<svg class="ios-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
 function viewInstall() {
-  const name = (B && B.settings && B.settings.appName) || '영상콘텐츠과 통합 대여';
+  const name = MODE === 'admin' ? '영상콘텐츠과 대여 관리' : INSTALL_NAME;
   const icon = MODE === 'admin' ? 'icons/admin-192.png' : 'icons/icon-192.png';
   let body = '';
   if (IN_APP) {
@@ -297,7 +310,7 @@ function viewInstall() {
       '<ol><li>오른쪽 위(또는 아래)의 <b>⋯</b> 메뉴를 누릅니다.</li><li><b>' + (IS_IOS ? 'Safari로 열기' : '다른 브라우저로 열기') + '</b>를 선택합니다.</li><li>열린 화면에서 설치를 이어서 진행합니다.</li></ol>';
   } else if (IS_IOS) {
     body = (IOS_SAFARI ? '' : '<div class="alert warn" style="text-align:left">아이폰은 <b>Safari</b>에서 설치해야 알림을 받을 수 있습니다. 이 주소를 Safari로 엽니다.</div>') +
-      '<ol><li>화면 아래(아이패드는 위)의 <b>공유</b> 버튼 ' + SHARE_SVG + ' 을 누릅니다.</li><li>목록을 내려 <b>홈 화면에 추가</b>를 누릅니다.</li><li>오른쪽 위 <b>추가</b>를 누르면 홈 화면에 아이콘이 생깁니다.</li><li>홈 화면의 <b>' + esc(MODE === 'admin' ? '대여 관리' : '영상 대여') + '</b> 아이콘으로 앱을 엽니다.</li></ol>' +
+      '<ol><li>화면 아래(아이패드는 위)의 <b>공유</b> 버튼 ' + SHARE_SVG + ' 을 누릅니다.</li><li>목록을 내려 <b>홈 화면에 추가</b>를 누릅니다.</li><li>오른쪽 위 <b>추가</b>를 누르면 홈 화면에 아이콘이 생깁니다.</li><li>홈 화면의 <b>' + esc(MODE === 'admin' ? '대여 관리' : INSTALL_NAME) + '</b> 아이콘으로 앱을 엽니다.</li></ol>' +
       '<p class="small muted">애플 정책상 아이폰은 버튼 한 번으로 설치할 수 없어 위 순서로 추가합니다. 알림은 iOS 16.4 이상에서 받을 수 있습니다.</p>' +
       (IOS_SAFARI ? '<div class="pointer" aria-hidden="true">⬇️</div>' : '');
   } else if (DEFER) {
@@ -1433,8 +1446,8 @@ function admShare() {
   const adminUrl = appBase() + 'admin.html';
   admBox('<div class="two"><div class="card"><h3>👥 학생용 설치 링크</h3><code class="url">' + esc(base) + '</code><div class="row mt"><button class="btn sm" data-act="copy" data-t="' + esc(base) + '">링크 복사</button><a class="btn sm ghost" href="' + esc(base) + '" target="_blank" rel="noopener">열어 보기</a></div>' +
     '<div class="mt center"><div class="qr">' + qrImg(base) + '</div><div class="help">QR 이미지를 길게 누르거나 우클릭해 저장한 뒤 포스터·공지에 붙입니다.</div></div>' +
-    '<div class="alert info mt" style="white-space:normal"><b>학생 안내 문구 예시</b><br>① 링크를 휴대폰으로 열기 → ② 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가] → ③ 홈 화면의 "영상 대여" 아이콘으로 열기 → ④ [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기 → ⑤ [내 정보]에서 알림 켜기</div>' +
-    '<button class="btn sm mt" data-act="copy" data-t="' + esc('[영상콘텐츠과 대여 앱 설치]\n' + base + '\n1) 링크를 휴대폰으로 열기\n2) 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가]\n3) 홈 화면의 "영상 대여" 아이콘으로 열기\n4) [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기\n5) [내 정보]에서 알림 켜기') + '">안내 문구 복사</button></div>' +
+    '<div class="alert info mt" style="white-space:normal"><b>학생 안내 문구 예시</b><br>① 링크를 휴대폰으로 열기 → ② 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가] → ③ 홈 화면의 "' + esc(INSTALL_NAME) + '" 아이콘으로 열기 → ④ [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기 → ⑤ [내 정보]에서 알림 켜기</div>' +
+    '<button class="btn sm mt" data-act="copy" data-t="' + esc('[' + INSTALL_NAME + ' 설치]\n' + base + '\n1) 링크를 휴대폰으로 열기\n2) 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가]\n3) 홈 화면의 "' + INSTALL_NAME + '" 아이콘으로 열기\n4) [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기\n5) [내 정보]에서 알림 켜기') + '">안내 문구 복사</button></div>' +
     '<div class="stack"><div class="card"><h3>⚙️ 관리자 앱 링크 (별도 창)</h3><code class="url">' + esc(adminUrl) + '</code><div class="row mt"><button class="btn sm" data-act="copy" data-t="' + esc(adminUrl) + '">복사</button></div><p class="help">관리자 앱도 같은 방법으로 홈 화면에 설치할 수 있습니다(톱니 아이콘). 학생용과 따로 열리고, 로그인도 따로 유지됩니다.</p>' + (STANDALONE ? '' : '<button class="btn sm ghost mt" data-act="nav" data-view="install">이 기기에 관리자 앱 설치</button>') + '</div>' +
     '<div class="card"><h3>🔗 홈페이지에 링크 걸기</h3><p class="small muted" style="margin-top:0">학과 홈페이지·공지에는 위 학생용 링크를 그대로 걸면 됩니다. 설치형 앱은 다른 사이트 안에 끼워 넣으면 설치·알림이 되지 않으니 링크로 연결합니다.</p></div></div></div>');
 }

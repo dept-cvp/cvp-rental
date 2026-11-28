@@ -260,3 +260,27 @@ div.f .row input{min-width:0}
 .pjopt .pjgo{margin-top:auto;padding-top:10px;color:var(--acc);font-weight:700;font-size:14px}
 .teamsum{grid-template-columns:max-content 1fr;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 @media (max-width:560px){.pjgrid{grid-template-columns:1fr}}
+/* 맨 위 메뉴: 대여 유형 버튼은 크고 색을 다르게 */
+.nav{overflow:visible;align-items:center;gap:10px;min-width:0}
+.navtypes{display:flex;gap:8px;flex:none}
+.navrest{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;min-width:0}
+.navrest::-webkit-scrollbar{display:none}
+.nav button.tnav{font-size:15px;font-weight:800;padding:9px 16px;border-radius:12px;color:var(--tc);background:color-mix(in srgb,var(--tc) 13%,transparent);border:1.5px solid color-mix(in srgb,var(--tc) 55%,transparent);letter-spacing:-.2px}
+.nav button.tnav:hover{color:var(--tc);background:color-mix(in srgb,var(--tc) 22%,transparent)}
+.nav button.tnav.on{background:var(--tc);border-color:var(--tc);color:#15151a}
+@media (max-width:760px){
+  .topin{min-height:0;padding:8px 16px;gap:8px}
+  .brand{font-size:15px}.brand .logo,.brand img{width:26px;height:26px}
+  .nav{flex-direction:column;align-items:stretch;gap:6px}
+  .navtypes{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:8px}
+  .nav button.tnav{font-size:16px;padding:11px 8px;white-space:normal;line-height:1.25;text-align:center}
+  .navrest{margin:0 -16px;padding:0 16px}
+  /* 휴대폰: 글자 입력 칸을 16px로 해서 아이폰이 저절로 확대하지 않게 */
+  input,select,textarea{font-size:16px}
+}
+img,video{max-width:100%}
+/* 좁은 화면에서도 칸이 화면 밖으로 나가지 않게 (내용보다 좁게 줄어들 수 있게) */
+.two>*,.grid>*,.stack>*{min-width:0}
+.row>.grow,.row>.f,.row>input{min-width:0}
+input[type=date],input[type=time]{min-width:0}
+.line>.grow{min-width:0;overflow-wrap:anywhere}
