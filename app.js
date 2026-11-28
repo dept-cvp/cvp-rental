@@ -55,6 +55,37 @@ function projBar(t) {
   const pj = projOf(t);
   return '<div class="projbar"><span class="pl">프로젝트 구분</span><div class="segment">' + [['개인', '👤 개인 프로젝트'], ['팀', '👥 팀 프로젝트']].map(x => '<button class="' + (pj === x[0] ? 'on' : '') + '" data-act="proj" data-t="' + esc(t.id) + '" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div><span class="small">' + esc(projRule(t, pj)) + '</span></div>';
 }
+const TEAM_DUP_FIELD = /조원|팀원/; // 팀 프로젝트에서는 '공동 참여 학생'이 대신합니다.
+function sameId(a, b) { const f = v => String(v || '').replace(/[^0-9a-z]/gi, '').toLowerCase(); return !!f(a) && f(a) === f(b); }
+function sameName(a, b) { const f = v => String(v || '').replace(/\s+/g, ''); return !!f(a) && f(a) === f(b); }
+function teamBox(t) {
+  if (projOf(t) !== '팀') return '';
+  const d = V.p.team || {};
+  return '<div class="teambox"><div class="teamgrid">' +
+    '<label class="f"><span>' + esc(L('proj.name', '프로젝트명')) + ' <b class="req">*</b></span><input id="pjName" maxlength="100" placeholder="예) 졸업작품 단편영화" value="' + esc(d.name || '') + '"></label>' +
+    '<div class="f"><span class="lbl">' + esc(L('proj.leader', '대표 학생')) + ' <b class="req">*</b></span><div class="row"><input id="pjLeadId" class="grow" inputmode="text" autocomplete="off" placeholder="' + (ME.kind === 'staff' ? '학번(사번)' : '학번') + '" value="' + esc(d.leadId || '') + '" aria-label="' + esc(L('proj.leader', '대표 학생')) + ' 학번"><input id="pjLeadName" class="grow" autocomplete="off" placeholder="이름" value="' + esc(d.leadName || '') + '" aria-label="' + esc(L('proj.leader', '대표 학생')) + ' 이름"></div><div class="help">팀 프로젝트는 ' + esc(L('proj.leader', '대표 학생')) + ' 본인이 신청해요.</div></div>' +
+    '</div><div id="pjLeadMsg"></div>' +
+    '<label class="f"><span>' + esc(L('proj.members', '공동 참여 학생')) + ' <b class="req">*</b></span><textarea id="pjMembers" rows="3" placeholder="한 줄에 한 명씩 학번과 이름을 적어 주세요.&#10;예) 20221012 김철수">' + esc(d.members || '') + '</textarea><div class="help">' + esc(L('proj.leader', '대표 학생')) + '(신청자)은 빼고 함께하는 학생만 적어 주세요.</div></label></div>';
+}
+function teamVal() { const v = id => ($('#' + id) ? $('#' + id).value.trim() : ''); return { name: v('pjName'), leadId: v('pjLeadId'), leadName: v('pjLeadName'), members: v('pjMembers') }; }
+function teamMembers(txt) { return String(txt || '').split(/[\n,;，、]+/).map(x => x.trim()).filter(Boolean); }
+function leaderOk(d) { return sameId(d.leadId, ME.studentId) && sameName(d.leadName, ME.name); }
+function leaderBadMsg(d) { return L('proj.leaderBad', '팀 프로젝트는 대표 학생 본인이 신청해야 해요. 대표 학생으로 적은 학생과 신청자가 달라요. 대표 학생에게 신청을 부탁하거나, 본인이 대표라면 본인 학번과 이름을 적어 주세요.') + '\n(' + L('proj.leader', '대표 학생') + ': ' + d.leadName + ' ' + d.leadId + ' / 신청자: ' + ME.name + ' ' + ME.studentId + ')'; }
+function drawLeadMsg() {
+  const box = $('#pjLeadMsg'); if (!box) return;
+  const d = teamVal(); V.p.team = d;
+  if (!d.leadId || !d.leadName) { box.innerHTML = ''; return; }
+  box.innerHTML = leaderOk(d) ? '<div class="alert ok small">✅ 신청자와 ' + esc(L('proj.leader', '대표 학생')) + '이 같아요.</div>' : '<div class="alert bad">⚠️ ' + esc(leaderBadMsg(d)) + '</div>';
+}
+function drawProjCard(t) {
+  const box = $('#projCard'); if (!box) return;
+  box.innerHTML = projBar(t) + teamBox(t);
+  ['pjName', 'pjMembers'].forEach(id => { const el = $('#' + id); if (el) el.oninput = () => { V.p.team = teamVal(); }; });
+  ['pjLeadId', 'pjLeadName'].forEach(id => { const el = $('#' + id); if (el) { el.oninput = () => { V.p.team = teamVal(); const m = $('#pjLeadMsg'); if (m && m.firstChild) drawLeadMsg(); }; el.onchange = drawLeadMsg; } });
+  drawLeadMsg();
+  const team = projOf(t) === '팀';
+  (B.fields || []).filter(f => f.typeId === t.id && TEAM_DUP_FIELD.test(f.label)).forEach(f => { const el = $('#x_' + f.id); const w = el && el.closest('label'); if (w) w.style.display = team ? 'none' : ''; });
+}
 function catTotals(lines) { const n = {}; lines.forEach(l => { const it = itemById(l.id); if (it) n[it.category] = (n[it.category] || 0) + (l.qty || 1); Object.keys(l.acc || {}).forEach(a => { const ai = itemById(a); if (ai && l.acc[a] > 0) n[ai.category] = (n[ai.category] || 0) + l.acc[a]; }); }); return n; }
 function catOver(t, lines) { const n = catTotals(lines); return catLimits(t, projOf(t)).filter(l => (n[l.cat] || 0) > l.max).map(l => ({ cat: l.cat, max: l.max, n: n[l.cat] })); }
 function catRoom(t, lines, itemId) { // 이 품목 줄의 수량을 얼마까지 올릴 수 있나 (분류 한도 기준)
@@ -516,7 +547,7 @@ function viewApply(p) {
   const ed = p.end ? p.end.slice(0, 10) : '', et = p.end ? p.end.slice(11, 16) : t.defaultEnd;
   const flds = (B.fields || []).filter(f => f.typeId === t.id);
   setApp('<h1>📝 ' + esc(t.name) + ' 신청서</h1><p class="sub">* 표시는 필수 항목입니다.</p>' + typeNotice(t) +
-    '<form id="af" novalidate>' + (t.projectKinds ? '<div class="card mt" id="projCard">' + projBar(t) + '</div>' : '') + '<div class="two mt"><div class="stack">' +
+    '<form id="af" novalidate>' + (t.projectKinds ? '<div class="card mt" id="projCard"></div>' : '') + '<div class="two mt"><div class="stack">' +
     '<div class="card"><h3>신청 품목</h3><div id="lines"></div></div>' +
     '<div class="card"><h3>' + (t.mode === 'hours' ? '사용 날짜·시간' : '대여 기간') + '</h3>' +
     (t.mode === 'hours'
@@ -532,7 +563,7 @@ function viewApply(p) {
     flds.map(fieldInput).join('') +
     '<button class="btn pri block mt" id="sub" type="submit">' + esc(L('btn.submit')) + '</button><div id="subMsg"></div></div>' +
     '</div></div></form>');
-  drawLines(); applyCheck();
+  drawProjCard(t); drawLines(); applyCheck();
   ['sd', 'st', 'ed', 'et'].forEach(id => { const el = $('#' + id); if (el) el.onchange = () => { if (id === 'sd' && t.mode === 'days' && $('#ed') && (!$('#ed').value || $('#ed').value < el.value)) $('#ed').value = el.value; applyCheck(); }; });
   $('#af').onsubmit = e => { e.preventDefault(); submitApply(); };
 }
@@ -598,13 +629,22 @@ async function submitApply() {
   const p = V.p, t = typeById(p.typeId);
   const r = applyRange();
   const val = id => ($('#' + id) ? $('#' + id).value.trim() : '');
-  const extra = {}; (B.fields || []).filter(f => f.typeId === t.id).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
+  const team = projOf(t) === '팀';
+  const skipF = f => team && TEAM_DUP_FIELD.test(f.label);
+  const extra = {}; (B.fields || []).filter(f => f.typeId === t.id && !skipF(f)).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
   const payload = { typeId: t.id, items: p.lines.map(l => ({ id: l.id, qty: l.qty, acc: Object.keys(l.acc || {}).filter(a => l.acc[a] > 0).map(a => ({ id: a, qty: l.acc[a] })) })),
-    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t) };
+    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t), team: team ? teamVal() : null };
   const miss = [];
   if (!r) miss.push(t.mode === 'hours' ? '사용 날짜' : '대여 기간');
   if (!payload.phone) miss.push(L('field.phone')); if (!payload.purpose) miss.push(L('field.purpose'));
-  (B.fields || []).filter(f => f.typeId === t.id && f.required).forEach(f => { if (!extra[f.id]) miss.push(f.label); });
+  if (team) {
+    const d = payload.team;
+    if (!d.name) miss.push(L('proj.name', '프로젝트명'));
+    if (!d.leadId || !d.leadName) miss.push(L('proj.leader', '대표 학생') + ' 학번·이름');
+    if (!teamMembers(d.members).length) miss.push(L('proj.members', '공동 참여 학생'));
+  }
+  (B.fields || []).filter(f => f.typeId === t.id && f.required && !skipF(f)).forEach(f => { if (!extra[f.id]) miss.push(f.label); });
+  if (team && payload.team.leadId && payload.team.leadName && !leaderOk(payload.team)) { drawLeadMsg(); $('#subMsg').innerHTML = '<div class="alert bad">⚠️ ' + esc(leaderBadMsg(payload.team)) + '</div>'; $('#projCard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   if (miss.length) { $('#subMsg').innerHTML = '<div class="alert bad">입력이 필요해요: ' + esc(miss.join(', ')) + '</div>'; return; }
   const over = catOver(t, p.lines); if (over.length) { $('#subMsg').innerHTML = '<div class="alert bad">' + esc(projOf(t)) + ' 프로젝트는 ' + esc(over[0].cat) + ' 합계 ' + over[0].max + '대까지예요. (지금 ' + over[0].n + '대)</div>'; return; }
   if (p.chk && p.chk.rule.special && p.spOk !== r.start + '~' + r.end) { if (!(await specialModal(p.chk.rule))) return; p.spOk = r.start + '~' + r.end; }
@@ -625,7 +665,7 @@ async function submitApply() {
 function viewDone(r) {
   setApp('<div class="card center mt2" style="max-width:560px;margin-left:auto;margin-right:auto"><div style="font-size:46px">✅</div><h1 style="margin-top:4px">' + esc(L('done.title')) + '</h1>' +
     '<div class="muted">신청번호</div><div class="big">' + esc(r.id) + '</div>' +
-    '<div class="kv" style="text-align:left;margin-top:18px"><span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>상태</span><span><span class="pill warn">' + esc(stName('대기')) + '</span>' + (r.special ? ' <span class="pill warn">⚠️ ' + esc(SPECIAL_T()) + '</span>' : '') + '</span>' + (r.project ? '<span>구분</span><span>' + esc(r.project) + '</span>' : '') + '</span></div>' +
+    '<div class="kv" style="text-align:left;margin-top:18px"><span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>상태</span><span><span class="pill warn">' + esc(stName('대기')) + '</span>' + (r.special ? ' <span class="pill warn">⚠️ ' + esc(SPECIAL_T()) + '</span>' : '') + '</span>' + (r.project ? '<span>구분</span><span>' + esc(r.project) + '</span>' : '') + (r.projectName ? '<span>' + esc(L('proj.name', '프로젝트명')) + '</span><span>' + esc(r.projectName) + '</span><span>' + esc(L('proj.members', '공동 참여 학생')) + '</span><span>' + esc(r.members) + '</span>' : '') + '</span></div>' +
     (r.special ? '<div class="alert warn" style="text-align:left">⚠️ ' + esc(SPECIAL_T()) + ' 신청으로 접수됐어요. ' + esc(r.specialWhy || '') + '\n관리자가 승인·조건부 승인·반려를 결정하면 알려 드려요.</div>' : '') +
     '<div id="pushCard"></div>' +
     '<div class="row mt" style="justify-content:center"><button class="btn ghost" data-act="home">계속 둘러보기</button><button class="btn pri" data-act="nav" data-view="my">' + esc(L('nav.my')) + ' 보기</button></div></div>');
@@ -711,7 +751,7 @@ function drawMy() {
       (friReturn(r) && (r.status === '대기' || r.status === '승인') ? '<div class="alert friret">📌 <b>' + esc(friReturn(r)) + '</b></div>' : '') +
       (last ? '<div class="alert ' + (r.status === '승인' ? 'ok' : r.status === '거절' ? 'bad' : 'info') + '"><b>' + esc(last.title) + '</b>' + (last.body ? '\n' + esc(last.body) : '') + '<div class="small muted">' + esc(last.at) + '</div></div>' : '') +
       (r.overdue ? '<div class="alert bad">⚠️ 반납 기한이 지났습니다. 빠르게 반납해 주세요.</div>' : '') +
-      '<div class="kv"><span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>목적</span><span>' + esc(r.purpose) + '</span>' + (r.note && !(r.status === '거절' && r.note === r.reason) ? '<span>관리자 안내</span><span>' + esc(r.note) + '</span>' : '') + '</div>' +
+      '<div class="kv">' + (r.projectName ? '<span>' + esc(L('proj.name', '프로젝트명')) + '</span><span><b>' + esc(r.projectName) + '</b></span><span>' + esc(L('proj.leader', '대표 학생')) + '</span><span>' + esc(r.leader) + '</span><span>' + esc(L('proj.members', '공동 참여 학생')) + '</span><span>' + esc(r.members) + '</span>' : '') + '<span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>목적</span><span>' + esc(r.purpose) + '</span>' + (r.note && !(r.status === '거절' && r.note === r.reason) ? '<span>관리자 안내</span><span>' + esc(r.note) + '</span>' : '') + '</div>' +
       ((r.notices || []).length > 1 ? '<details class="mt"><summary class="small muted" style="cursor:pointer">알림 기록 ' + r.notices.length + '건</summary><ul class="tl">' + r.notices.map(n => '<li><b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') + '<div class="at">' + esc(n.at) + '</div></li>').join('') + '</ul></details>' : '') +
       (r.canCancel ? '<div class="row mt"><button class="btn sm bad" data-act="cancelreq" data-id="' + esc(r.id) + '">신청 취소</button></div>' : '') + '</div>';
   }).join('');
@@ -863,7 +903,8 @@ function drawAdmList() {
         (x.special && x.status === '대기' ? '<div class="alert warn special" style="margin-top:10px"><b>⚠️ 별도 승인 필요 신청</b> — ' + esc(x.specialWhy) + '\n승인 · 조건부 승인 · 반려 중에서 결정해 주세요.</div>' : '') +
         (x.condition ? '<div class="decision cond"><b>📌 승인 조건</b><div>' + esc(x.condition) + '</div></div>' : '') +
         (x.reason && x.status === '거절' ? '<div class="decision rej"><b>❌ 반려 사유</b><div>' + esc(x.reason) + '</div></div>' : '') +
-        '<div class="agrid"><div><span>신청자</span><b>' + esc(x.name) + '</b> (' + esc(x.studentId) + ')<br>' + esc(x.phone) + (x.email ? ' · ' + esc(x.email) : '') + '</div>' +
+        (x.projectName ? '<div class="teaminfo"><b>👥 ' + esc(x.projectName) + '</b><div class="small"><span class="muted">' + esc(L('proj.leader', '대표 학생')) + '</span> ' + esc(x.leader) + ' · <span class="muted">' + esc(L('proj.members', '공동 참여 학생')) + '</span> ' + esc(x.members) + '</div></div>' : '') +
+        '<div class="agrid"><div><span>신청자' + (x.projectName ? ' (' + esc(L('proj.leader', '대표 학생')) + ')' : '') + '</span><b>' + esc(x.name) + '</b> (' + esc(x.studentId) + ')<br>' + esc(x.phone) + (x.email ? ' · ' + esc(x.email) : '') + '</div>' +
         '<div><span>품목</span>' + esc(x.summary) + '</div><div><span>기간</span>' + esc(x.period) + '</div><div><span>사용 목적</span>' + esc(x.purpose) + '</div>' + ex +
         (x.note && !(x.status === '거절' && x.note === x.reason) ? '<div><span>안내·메모</span>' + esc(x.note) + '</div>' : '') + (x.handler ? '<div><span>처리</span>' + esc(x.handler) + ' · ' + esc(x.handledAt) + '</div>' : '') + '</div>' +
         '<div class="row wrapf mt">' + acts.join('') + '</div></div>';
@@ -1504,7 +1545,7 @@ const ACT = {
   proj: el => {
     store.set('proj.' + el.dataset.t, el.dataset.v);
     if (V.view === 'list') { viewList(V.p); return; }
-    if (V.view === 'apply') { const t = typeById(V.p.typeId); $('#projCard').innerHTML = projBar(t); drawLines(); drawChk(); return; }
+    if (V.view === 'apply') { const t = typeById(V.p.typeId); if ($('#pjName')) V.p.team = teamVal(); drawProjCard(t); drawLines(); drawChk(); if (el.closest('#projCard') && projOf(t) === '팀' && $('#pjName') && !$('#pjName').value) $('#pjName').focus(); return; }
     render();
   },
   holsync: async el => { el.disabled = true; el.textContent = '가져오는 중…'; try { const r = await aapi('api_adminSyncHolidays'); toast('대한민국 공휴일 ' + r.found + '일 확인 · 새로 ' + r.added + '일 추가' + (r.removed ? ' · ' + r.removed + '일 삭제' : ''), 'ok', 6000); await loadCfg(); admTypes(); } catch (e) { toast(needServerMsg(errMsg(e)), 'bad', 6000); el.disabled = false; el.textContent = '지금 가져오기'; } },
@@ -1736,10 +1777,10 @@ function bellLabel() { const q = alertInWindow() ? '' : ' (쉬는 시간)'; retu
 async function refreshBell() { try { ADM.pushOn = await PUSH.isOn(); } catch (e) { ADM.pushOn = false; } const b = $('#bellBtn'); if (b) b.textContent = bellLabel(); }
 function verLt(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
 function serverOld() {
-  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.4.0')) return '';
-  return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')이에요. 최신 기능(신청 제한·기기별 알림·교직원·별도 승인·공휴일·금요일 반출·개인/팀 프로젝트)을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 해 주세요. [새 배포]는 누르지 마세요(주소가 바뀌어요).</div>';
+  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.5.0')) return '';
+  return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')이에요. 최신 기능(신청 제한·기기별 알림·교직원·별도 승인·공휴일·금요일 반출·개인/팀 프로젝트·팀 대표 학생 확인)을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 해 주세요. [새 배포]는 누르지 마세요(주소가 바뀌어요).</div>';
 }
-function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버를 새 버전(2.4.0)으로 바꿔야 쓸 수 있어요. 화면 위 안내를 따라 서버 코드를 업데이트해 주세요.' : m; }
+function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버를 새 버전(2.5.0)으로 바꿔야 쓸 수 있어요. 화면 위 안내를 따라 서버 코드를 업데이트해 주세요.' : m; }
 
 // 설정 → 새 신청 알림 카드
 async function drawAlertCard() {
