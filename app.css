@@ -209,3 +209,10 @@ body{padding-bottom:env(safe-area-inset-bottom)}
 .pitem.off{opacity:.6}
 .bulk.permbar{top:auto;bottom:0;margin:10px 0 0}
 .subbox{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px;background:var(--bg2)}
+/* 관리자: 새 신청 알림 창 */
+#alarm{position:fixed;top:14px;right:14px;z-index:60;width:min(360px,calc(100vw - 28px))}
+.alarm{background:var(--card);border:1px solid var(--acc);border-radius:14px;padding:12px 14px;box-shadow:0 12px 40px rgba(0,0,0,.55);animation:alarmIn .25s ease-out}
+.alarm .ai{padding:8px 0;border-top:1px solid var(--line);font-size:14px;margin-top:6px}
+.alarm .x{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:2px 6px}
+@keyframes alarmIn{from{transform:translateY(-10px);opacity:0}to{transform:none;opacity:1}}
+.alert.restrict{margin:8px 0 0}
