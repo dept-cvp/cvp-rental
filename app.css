@@ -239,3 +239,24 @@ div.f .row input{min-width:0}
 .teaminfo{margin-top:10px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--ok) 10%,transparent);border:1px solid color-mix(in srgb,var(--ok) 30%,transparent)}
 .teaminfo .small{margin-top:4px;line-height:1.5}
 @media (max-width:720px){.teamgrid{grid-template-columns:1fr}}
+/* 품목 카드: 종류·필요 권한은 항상 2줄, 남은 수량 막대는 버튼 바로 위 */
+.item .tags{flex-direction:column;align-items:flex-start}
+.item .tags .tag{max-width:100%}
+.item>.availbox{margin-top:auto;padding-top:12px}
+.item>.availbox .avail{margin-top:0}
+.item>.availbox+.row.mt{margin-top:0}
+/* 프로젝트 구분 */
+.segment.locked button:disabled{opacity:.35;cursor:not-allowed;text-decoration:line-through;text-decoration-thickness:1px}
+.segment.locked button.on{cursor:default}
+.projbar .pjname{font-size:14px}
+.projbar .linkbtn{padding:0}
+.pjwrap{max-width:720px;margin:18px auto 0}
+.pjgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.pjgrid>.pjopt{margin:0}
+.pjopt{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;font:inherit;color:inherit;cursor:pointer;padding:22px 20px;border:1px solid var(--line);transition:border-color .15s,transform .15s}
+.pjopt:hover,.pjopt:focus-visible{border-color:var(--acc);transform:translateY(-1px)}
+.pjopt .pjic{font-size:34px;line-height:1}
+.pjopt .pjt{font-size:19px;font-weight:800;margin-top:4px}
+.pjopt .pjgo{margin-top:auto;padding-top:10px;color:var(--acc);font-weight:700;font-size:14px}
+.teamsum{grid-template-columns:max-content 1fr;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+@media (max-width:560px){.pjgrid{grid-template-columns:1fr}}

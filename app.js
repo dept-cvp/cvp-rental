@@ -42,7 +42,24 @@ function specialModal(rule) {
   });
 }
 /* ── 개인·팀 프로젝트 ── */
-function projOf(t) { return t && t.projectKinds ? (store.get('proj.' + t.id, '개인') === '팀' ? '팀' : '개인') : ''; }
+// 로그인하거나 앱을 새로 열 때마다 먼저 고릅니다. 고른 값은 이 창이 열려 있는 동안만 기억합니다.
+let PJ = (() => { try { return JSON.parse(sessionStorage.getItem('pj') || 'null') || {}; } catch (e) { return {}; } })();
+function pjSave() { try { sessionStorage.setItem('pj', JSON.stringify(PJ)); } catch (e) { } }
+function pjReset() { PJ = {}; pjSave(); }
+function pjTypes() { return ((B && B.types) || []).filter(t => t.projectKinds); }
+function teamComplete(d) { return !!(d && d.name && d.leadId && d.leadName && teamMembers(d.members).length); }
+function pjReady() { if (!ME || PJ.sid !== ME.studentId) return false; return PJ.kind === '개인' || (PJ.kind === '팀' && teamComplete(PJ.team) && leaderOk(PJ.team)); }
+function projOf(t) { return t && t.projectKinds ? (PJ.kind === '팀' ? '팀' : '개인') : ''; }
+function needProj(view, p) { // 프로젝트 구분이 필요한 화면인데 아직 고르지 않았으면 그 유형을 돌려줍니다.
+  if (MODE !== 'user' || !ME || !B || pjReady()) return null;
+  let t = null;
+  if (view === 'list') t = typeById(p.typeId) || (B.types || [])[0];
+  else if (view === 'apply') t = typeById(p.typeId);
+  else if (view === 'item') t = typeById((itemById(p.itemId) || {}).typeId);
+  else if (view === 'cart') { const c = cart().filter(x => itemById(x.id)); t = c.length ? typeById(itemById(c[0].id).typeId) : null; }
+  return t && t.projectKinds && !t.restriction ? t : null; // 신청 제한 중이면 고를 필요가 없습니다.
+}
+function pjContinue(next) { const t = pjTypes()[0]; if (next && next.view) go(next.view, next.p || {}); else go('list', { typeId: t ? t.id : '' }); }
 function catLimits(t, proj) { return String((proj === '팀' ? t.teamCatMax : t.soloCatMax) || '').split(/[,，]/).map(x => { const m = x.trim().match(/^(.+?)\s*[:=]\s*(\d+)$/); return m ? { cat: m[1].trim(), max: Number(m[2]) } : null; }).filter(x => x && x.max > 0); }
 function projRule(t, proj) {
   const lim = catLimits(t, proj);
@@ -53,19 +70,17 @@ function projRule(t, proj) {
 function projBar(t) {
   if (!t.projectKinds) return '';
   const pj = projOf(t);
-  return '<div class="projbar"><span class="pl">프로젝트 구분</span><div class="segment">' + [['개인', '👤 개인 프로젝트'], ['팀', '👥 팀 프로젝트']].map(x => '<button class="' + (pj === x[0] ? 'on' : '') + '" data-act="proj" data-t="' + esc(t.id) + '" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div><span class="small">' + esc(projRule(t, pj)) + '</span></div>';
+  const seg = [['개인', '👤 개인 프로젝트'], ['팀', '👥 팀 프로젝트']].map(x => pj === x[0] ? '<button type="button" class="on" tabindex="-1">' + x[1] + '</button>' : '<button type="button" disabled>' + x[1] + '</button>').join('');
+  return '<div class="projbar"><span class="pl">프로젝트 구분</span><div class="segment locked">' + seg + '</div>' + (pj === '팀' && PJ.team ? '<b class="pjname">「' + esc(PJ.team.name) + '」</b>' : '') +
+    '<span class="small">' + esc(projRule(t, pj)) + '</span><button type="button" class="linkbtn small" data-act="projchange">변경</button></div>';
 }
 const TEAM_DUP_FIELD = /조원|팀원/; // 팀 프로젝트에서는 '공동 참여 학생'이 대신합니다.
 function sameId(a, b) { const f = v => String(v || '').replace(/[^0-9a-z]/gi, '').toLowerCase(); return !!f(a) && f(a) === f(b); }
 function sameName(a, b) { const f = v => String(v || '').replace(/\s+/g, ''); return !!f(a) && f(a) === f(b); }
-function teamBox(t) {
-  if (projOf(t) !== '팀') return '';
-  const d = V.p.team || {};
-  return '<div class="teambox"><div class="teamgrid">' +
-    '<label class="f"><span>' + esc(L('proj.name', '프로젝트명')) + ' <b class="req">*</b></span><input id="pjName" maxlength="100" placeholder="예) 졸업작품 단편영화" value="' + esc(d.name || '') + '"></label>' +
-    '<div class="f"><span class="lbl">' + esc(L('proj.leader', '대표 학생')) + ' <b class="req">*</b></span><div class="row"><input id="pjLeadId" class="grow" inputmode="text" autocomplete="off" placeholder="' + (ME.kind === 'staff' ? '학번(사번)' : '학번') + '" value="' + esc(d.leadId || '') + '" aria-label="' + esc(L('proj.leader', '대표 학생')) + ' 학번"><input id="pjLeadName" class="grow" autocomplete="off" placeholder="이름" value="' + esc(d.leadName || '') + '" aria-label="' + esc(L('proj.leader', '대표 학생')) + ' 이름"></div></div>' +
-    '</div><div id="pjLeadMsg"></div>' +
-    '<label class="f"><span>' + esc(L('proj.members', '공동 참여 학생')) + ' <b class="req">*</b></span><textarea id="pjMembers" rows="3" placeholder="한 줄에 한 명씩 학번과 이름을 적습니다.&#10;예) 20221012 김철수">' + esc(d.members || '') + '</textarea><div class="help">' + esc(L('proj.leader', '대표 학생')) + '(신청자)은 제외합니다.</div></label></div>';
+function teamSummary(t) {
+  if (projOf(t) !== '팀' || !PJ.team) return '';
+  const d = PJ.team;
+  return '<div class="kv teamsum"><span>' + esc(L('proj.name', '프로젝트명')) + '</span><span><b>' + esc(d.name) + '</b></span><span>' + esc(L('proj.leader', '대표 학생')) + '</span><span>' + esc(d.leadName) + ' (' + esc(d.leadId) + ')</span><span>' + esc(L('proj.members', '공동 참여 학생')) + '</span><span>' + esc(teamMembers(d.members).join(', ')) + '</span></div>';
 }
 function teamVal() { const v = id => ($('#' + id) ? $('#' + id).value.trim() : ''); return { name: v('pjName'), leadId: v('pjLeadId'), leadName: v('pjLeadName'), members: v('pjMembers') }; }
 function teamMembers(txt) { return String(txt || '').split(/[\n,;，、]+/).map(x => x.trim()).filter(Boolean); }
@@ -73,16 +88,13 @@ function leaderOk(d) { return sameId(d.leadId, ME.studentId) && sameName(d.leadN
 function leaderBadMsg() { return L('proj.leaderBad', '팀 프로젝트는 대표 학생 본인이 신청해야 합니다.'); }
 function drawLeadMsg() {
   const box = $('#pjLeadMsg'); if (!box) return;
-  const d = teamVal(); V.p.team = d;
+  const d = teamVal(); V.p.d = d;
   if (!d.leadId || !d.leadName) { box.innerHTML = ''; return; }
   box.innerHTML = leaderOk(d) ? '' : '<div class="alert bad">⚠️ ' + esc(leaderBadMsg()) + '</div>';
 }
 function drawProjCard(t) {
   const box = $('#projCard'); if (!box) return;
-  box.innerHTML = projBar(t) + teamBox(t);
-  ['pjName', 'pjMembers'].forEach(id => { const el = $('#' + id); if (el) el.oninput = () => { V.p.team = teamVal(); }; });
-  ['pjLeadId', 'pjLeadName'].forEach(id => { const el = $('#' + id); if (el) { el.oninput = () => { V.p.team = teamVal(); const m = $('#pjLeadMsg'); if (m && m.firstChild) drawLeadMsg(); }; el.onchange = drawLeadMsg; } });
-  drawLeadMsg();
+  box.innerHTML = projBar(t) + teamSummary(t);
   const team = projOf(t) === '팀';
   (B.fields || []).filter(f => f.typeId === t.id && TEAM_DUP_FIELD.test(f.label)).forEach(f => { const el = $('#x_' + f.id); const w = el && el.closest('label'); if (w) w.style.display = team ? 'none' : ''; });
 }
@@ -234,8 +246,10 @@ function applyTheme() {
 }
 function go(view, p) { V = { view: view, p: p || {} }; render(); window.scrollTo(0, 0); }
 function render() {
+  const nt = needProj(V.view, V.p);
+  if (nt) V = { view: 'project', p: { typeId: nt.id, next: { view: V.view, p: V.p } } };
   renderNav();
-  const f = { install: viewInstall, login: viewLogin, join: viewJoin, list: viewList, item: viewItem, apply: viewApply, done: viewDone, my: viewMy,
+  const f = { install: viewInstall, login: viewLogin, join: viewJoin, project: viewProject, team: viewTeam, list: viewList, item: viewItem, apply: viewApply, done: viewDone, my: viewMy,
     board: viewBoard, guide: viewGuide, cart: viewCart, account: viewAccount, admin: viewAdmin }[V.view] || viewList;
   f(V.p);
 }
@@ -247,7 +261,7 @@ function renderNav() {
   const nav = $('#nav');
   if (MODE === 'admin' || !B || !ME || ['install', 'login', 'join'].indexOf(V.view) >= 0) { nav.innerHTML = ''; return; }
   const on = v => V.view === v ? ' class="on"' : '';
-  let h = (B.types || []).map(t => '<button data-act="type" data-id="' + esc(t.id) + '"' + (((V.view === 'list' || V.view === 'item' || V.view === 'apply') && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' class="on"' : '') + '>' + esc(t.icon) + ' ' + esc(t.name) + '</button>').join('');
+  let h = (B.types || []).map(t => '<button data-act="type" data-id="' + esc(t.id) + '"' + ((['list', 'item', 'apply', 'project', 'team'].indexOf(V.view) >= 0 && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' class="on"' : '') + '>' + esc(t.icon) + ' ' + esc(t.name) + '</button>').join('');
   if (yes(L('show.board', 'Y'))) h += '<button data-act="nav" data-view="board"' + on('board') + '>📅 ' + esc(L('nav.board')) + '</button>';
   const n = unseenCount();
   h += '<button data-act="nav" data-view="my"' + on('my') + '>🔔 ' + esc(L('nav.my')) + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
@@ -335,11 +349,34 @@ function viewJoin(p) {
   setApp(h);
 }
 function userSignedIn(r) {
-  U.token = r.token; store.set('utoken', r.token); ME = r.me;
+  U.token = r.token; store.set('utoken', r.token); ME = r.me; pjReset();
   MY.list = []; MY.loaded = false; store.set('seen', {});
   start();
 }
-function userSignedOut() { U.token = ''; ME = null; store.set('utoken', ''); MY.list = []; MY.loaded = false; if (MODE === 'user') go('login'); }
+function userSignedOut() { pjReset(); U.token = ''; ME = null; store.set('utoken', ''); MY.list = []; MY.loaded = false; if (MODE === 'user') go('login'); }
+
+/* ═════════ 프로젝트 구분 (로그인 후 첫 화면) ═════════ */
+function viewProject(p) {
+  const t = typeById(p.typeId) || pjTypes()[0]; if (!t) { go('list'); return; }
+  p.typeId = t.id;
+  const opt = (v, ic, nm, go2) => '<button type="button" class="card pjopt" data-act="pjpick" data-v="' + v + '"><span class="pjic">' + ic + '</span><span class="pjt">' + nm + '</span><span class="small muted">' + esc(projRule(t, v)) + '</span><span class="pjgo">' + go2 + ' →</span></button>';
+  setApp('<div class="pjwrap"><h1>' + esc(L('pj.title', '프로젝트 구분 선택')) + '</h1><p class="sub">' + esc(L('pj.desc', '신청 전에 프로젝트 구분을 먼저 선택합니다.')) + '</p>' +
+    '<div class="pjgrid">' + opt('개인', '👤', '개인 프로젝트', '바로 신청') + opt('팀', '👥', '팀 프로젝트', '팀 정보 입력') + '</div></div>');
+}
+function viewTeam(p) {
+  const t = typeById(p.typeId) || pjTypes()[0]; if (t) p.typeId = t.id;
+  const d = p.d || PJ.team || store.get('pjTeam.' + ME.studentId, null) || {};
+  const LD = esc(L('proj.leader', '대표 학생'));
+  setApp('<div class="pjwrap"><div class="muted small"><a href="#" data-act="pjback">' + esc(L('pj.title', '프로젝트 구분 선택')) + '</a> › 팀 프로젝트</div><h1>👥 팀 프로젝트 정보</h1><p class="sub">' + LD + '이 로그인한 신청자와 같아야 다음 단계로 넘어갑니다.</p>' +
+    '<div class="card"><div class="kv" style="margin-top:0"><span>신청자</span><span><b>' + esc(ME.name) + '</b> (' + esc(ME.studentId) + ')</span></div>' +
+    '<label class="f"><span>' + esc(L('proj.name', '프로젝트명')) + ' <b class="req">*</b></span><input id="pjName" maxlength="100" placeholder="예) 졸업작품 단편영화" value="' + esc(d.name || '') + '"></label>' +
+    '<div class="f"><span class="lbl">' + LD + ' <b class="req">*</b></span><div class="row"><input id="pjLeadId" class="grow" autocomplete="off" placeholder="' + (ME.kind === 'staff' ? '학번(사번)' : '학번') + '" value="' + esc(d.leadId || '') + '" aria-label="' + LD + ' 학번"><input id="pjLeadName" class="grow" autocomplete="off" placeholder="이름" value="' + esc(d.leadName || '') + '" aria-label="' + LD + ' 이름"></div></div><div id="pjLeadMsg"></div>' +
+    '<label class="f"><span>' + esc(L('proj.members', '공동 참여 학생')) + ' <b class="req">*</b></span><textarea id="pjMembers" rows="4" placeholder="한 줄에 한 명씩 학번과 이름을 적습니다.&#10;예) 20221012 김철수">' + esc(d.members || '') + '</textarea><div class="help">' + LD + '(신청자)은 제외합니다.</div></label>' +
+    '<div class="row mt"><button type="button" class="btn ghost" data-act="pjback">← 이전</button><button type="button" class="btn pri grow" data-act="pjnext">다음</button></div><div id="pjMsg"></div></div></div>');
+  ['pjName', 'pjMembers'].forEach(id => { $('#' + id).oninput = () => { V.p.d = teamVal(); }; });
+  ['pjLeadId', 'pjLeadName'].forEach(id => { const el = $('#' + id); el.oninput = () => { V.p.d = teamVal(); const m = $('#pjLeadMsg'); if (m && m.firstChild) drawLeadMsg(); }; el.onchange = drawLeadMsg; });
+  if (d.leadId && d.leadName) drawLeadMsg();
+}
 
 /* ═════════ 목록 ═════════ */
 function viewList(p) {
@@ -366,7 +403,7 @@ function itemCard(i, t) {
   return '<div class="card item' + (i.allowed ? '' : ' noperm') + '"><div class="ihead">' + (i.image ? '<img class="thumb" src="' + esc(i.image) + '" alt="">' : '<div class="ico">' + esc(t.icon) + '</div>') +
     '<div class="grow"><div class="iname">' + esc(i.name) + '</div><div class="tags">' + (i.category ? '<span class="tag">' + esc(i.category) + '</span>' : '') + (i.eligText ? '<span class="tag ' + (i.allowed ? 'elig' : 'no') + '">' + (i.allowed ? '' : '🔒 ') + esc(i.eligText) + '</span>' : '') + '</div></div></div>' +
     (i.desc ? '<div class="idesc">' + esc(i.desc) + '</div>' : '') +
-    (t.mode === 'days' ? '<div class="avail"><span class="muted small">' + esc(L('avail.today')) + (i.maxPer ? ' · 1인 최대 ' + i.maxPer + '개' : '') + '</span><span><b class="v ' + cls + '">' + i.availToday + '</b><span class="muted small"> / ' + i.total + '개</span></span></div><div class="bar"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' : '') +
+    (t.mode === 'days' ? '<div class="availbox"><div class="avail"><span class="muted small">' + esc(L('avail.today')) + (i.maxPer ? ' · 1인 최대 ' + i.maxPer + '개' : '') + '</span><span><b class="v ' + cls + '">' + i.availToday + '</b><span class="muted small"> / ' + i.total + '개</span></span></div><div class="bar"><i class="' + cls + '" style="width:' + pct + '%"></i></div></div>' : '') +
     '<div class="row mt">' + (t.restriction ? '<button class="btn sm ghost grow" data-act="item" data-id="' + esc(i.id) + '">🚫 신청 제한 · 현황 보기</button>' : i.allowed ? (t.cart ? '<button class="btn sm ghost" data-act="addcart" data-id="' + esc(i.id) + '">＋ ' + esc(L('btn.addCart')) + '</button>' : '') +
       '<button class="btn sm pri grow" data-act="item" data-id="' + esc(i.id) + '">' + esc(t.mode === 'hours' ? L('btn.detailHours') : L('btn.detail')) + '</button>'
       : '<button class="btn sm ghost grow" data-act="item" data-id="' + esc(i.id) + '">' + esc(L('noperm')) + ' · 현황 보기</button>') + '</div></div>';
@@ -558,9 +595,9 @@ function viewApply(p) {
     '<div class="help">가장 빠른 시작일: ' + fmtK(t.earliest) + '</div><div id="chk"></div></div>' +
     '</div><div class="stack">' +
     '<div class="card"><h3>신청자</h3><div class="kv" style="margin-top:0"><span>이름</span><span>' + esc(ME.name) + '</span><span>' + (ME.kind === 'staff' ? '사번' : '학번') + '</span><span>' + esc(ME.studentId) + '</span><span>이메일</span><span>' + esc(ME.email) + '</span></div>' +
-    '<label class="f"><span>' + esc(L('field.phone')) + ' <b class="req">*</b></span><input id="ph" type="tel" inputmode="tel" value="' + esc(ME.phone || '') + '"></label></div>' +
+    '<label class="f"><span>' + esc(L('field.phone')) + ' <b class="req">*</b></span><input id="ph" type="tel" inputmode="tel" value="' + esc(p.phone || ME.phone || '') + '"></label></div>' +
     '<div class="card"><h3>사용 정보</h3>' +
-    '<label class="f" style="margin-top:0"><span>' + esc(L('field.purpose')) + ' <b class="req">*</b></span><textarea id="pu" rows="3" placeholder="예) 과제 촬영, 팀 프로젝트 등"></textarea></label>' +
+    '<label class="f" style="margin-top:0"><span>' + esc(L('field.purpose')) + ' <b class="req">*</b></span><textarea id="pu" rows="3" placeholder="예) 과제 촬영, 팀 프로젝트 등">' + esc(p.purpose || '') + '</textarea></label>' +
     flds.map(fieldInput).join('') +
     '<button class="btn pri block mt" id="sub" type="submit">' + esc(L('btn.submit')) + '</button><div id="subMsg"></div></div>' +
     '</div></div></form>');
@@ -634,18 +671,12 @@ async function submitApply() {
   const skipF = f => team && TEAM_DUP_FIELD.test(f.label);
   const extra = {}; (B.fields || []).filter(f => f.typeId === t.id && !skipF(f)).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
   const payload = { typeId: t.id, items: p.lines.map(l => ({ id: l.id, qty: l.qty, acc: Object.keys(l.acc || {}).filter(a => l.acc[a] > 0).map(a => ({ id: a, qty: l.acc[a] })) })),
-    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t), team: team ? teamVal() : null };
+    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t), team: team ? PJ.team : null };
+  if (team && !(teamComplete(PJ.team) && leaderOk(PJ.team))) { p.start = payload.start; p.end = payload.end; p.purpose = payload.purpose; p.phone = payload.phone; go('team', { typeId: t.id, next: { view: 'apply', p: p } }); return; }
   const miss = [];
   if (!r) miss.push(t.mode === 'hours' ? '사용 날짜' : '대여 기간');
   if (!payload.phone) miss.push(L('field.phone')); if (!payload.purpose) miss.push(L('field.purpose'));
-  if (team) {
-    const d = payload.team;
-    if (!d.name) miss.push(L('proj.name', '프로젝트명'));
-    if (!d.leadId || !d.leadName) miss.push(L('proj.leader', '대표 학생') + ' 학번·이름');
-    if (!teamMembers(d.members).length) miss.push(L('proj.members', '공동 참여 학생'));
-  }
   (B.fields || []).filter(f => f.typeId === t.id && f.required && !skipF(f)).forEach(f => { if (!extra[f.id]) miss.push(f.label); });
-  if (team && payload.team.leadId && payload.team.leadName && !leaderOk(payload.team)) { drawLeadMsg(); $('#subMsg').innerHTML = '<div class="alert bad">⚠️ ' + esc(leaderBadMsg()) + '</div>'; $('#projCard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   if (miss.length) { $('#subMsg').innerHTML = '<div class="alert bad">' + esc(miss.join(', ')) + ' 입력이 필요합니다.</div>'; return; }
   const over = catOver(t, p.lines); if (over.length) { $('#subMsg').innerHTML = '<div class="alert bad">' + esc(overMsg(t, over[0])) + '</div>'; return; }
   if (p.chk && p.chk.rule.special && p.spOk !== r.start + '~' + r.end) { if (!(await specialModal(p.chk.rule))) return; p.spOk = r.start + '~' + r.end; }
@@ -1543,11 +1574,27 @@ const ACT = {
     try { await aapi('api_adminUserGroups', ids, [], [g]); await permUsersChanged(ids.length + '명에게서 권한을 뺐습니다.'); } catch (e) { toast(errMsg(e), 'bad'); }
   },
   pgo: el => { closeModal(); goPermUsers(el.dataset.g); },
-  proj: el => {
-    store.set('proj.' + el.dataset.t, el.dataset.v);
-    if (V.view === 'list') { viewList(V.p); return; }
-    if (V.view === 'apply') { const t = typeById(V.p.typeId); if ($('#pjName')) V.p.team = teamVal(); drawProjCard(t); drawLines(); drawChk(); if (el.closest('#projCard') && projOf(t) === '팀' && $('#pjName') && !$('#pjName').value) $('#pjName').focus(); return; }
-    render();
+  pjpick: el => {
+    const next = V.p.next;
+    if (el.dataset.v === '팀') { go('team', { typeId: V.p.typeId, next: next }); return; }
+    PJ = { sid: ME.studentId, kind: '개인' }; pjSave(); pjContinue(next);
+  },
+  pjback: () => go('project', { typeId: V.p.typeId, next: V.p.next }),
+  pjnext: () => {
+    const d = teamVal(); V.p.d = d; const miss = [];
+    if (!d.name) miss.push(L('proj.name', '프로젝트명'));
+    if (!d.leadId || !d.leadName) miss.push(L('proj.leader', '대표 학생') + ' 학번·이름');
+    if (!teamMembers(d.members).length) miss.push(L('proj.members', '공동 참여 학생'));
+    if (miss.length) { $('#pjMsg').innerHTML = '<div class="alert bad">' + esc(miss.join(', ')) + ' 입력이 필요합니다.</div>'; return; }
+    if (!leaderOk(d)) { drawLeadMsg(); $('#pjMsg').innerHTML = '<div class="alert bad">⚠️ ' + esc(leaderBadMsg()) + '</div>'; return; }
+    PJ = { sid: ME.studentId, kind: '팀', team: d }; pjSave(); store.set('pjTeam.' + ME.studentId, d);
+    pjContinue(V.p.next);
+  },
+  projchange: () => {
+    const p = V.p;
+    if (V.view === 'apply') { const r = applyRange(); if (r) { p.start = r.start; p.end = r.end; } p.purpose = ($('#pu') || {}).value || ''; p.phone = ($('#ph') || {}).value || ''; }
+    const t = typeById(p.typeId) || pjTypes()[0];
+    go('project', { typeId: t && t.id, next: { view: V.view, p: p } });
   },
   holsync: async el => { el.disabled = true; el.textContent = '가져오는 중…'; try { const r = await aapi('api_adminSyncHolidays'); toast('대한민국 공휴일 ' + r.found + '일 확인 · 새로 ' + r.added + '일 추가' + (r.removed ? ' · ' + r.removed + '일 삭제' : ''), 'ok', 6000); await loadCfg(); admTypes(); } catch (e) { toast(needServerMsg(errMsg(e)), 'bad', 6000); el.disabled = false; el.textContent = '지금 가져오기'; } },
   bell: () => { ADM.tab = 'settings'; ADM.scrollAlert = true; viewAdmin(); },
