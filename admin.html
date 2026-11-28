@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ko" data-mode="admin">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>대여 관리</title>
+<meta name="theme-color" content="#0e0e11">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="대여 관리">
+<link rel="manifest" href="manifest-admin.webmanifest">
+<link rel="icon" type="image/png" href="icons/admin-favicon-48.png">
+<link rel="apple-touch-icon" href="icons/admin-apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+<script src="config.js"></script>
+<script src="vendor/qrcode.min.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wrap topin">
+  <button class="brand" data-act="home"><img class="logo" src="icons/admin-192.png" alt=""><span id="appName">대여 관리</span></button>
+  <nav class="nav" id="nav"></nav>
+</div></header>
+<div class="wrap" id="topNotice"></div>
+<main class="wrap" id="app"><div class="loading"><div class="spin"></div>불러오는 중…</div></main>
+<footer class="wrap foot" id="foot"></footer>
+<div id="toasts"></div>
+<div class="modal" id="modal" hidden></div>
+</body>
+</html>

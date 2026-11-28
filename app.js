@@ -1,0 +1,1309 @@
+/* 영상콘텐츠과 통합 대여 · 설치형 앱 (학생용 index.html / 관리자용 admin.html 공용) */
+'use strict';
+const MODE = document.documentElement.dataset.mode === 'admin' ? 'admin' : 'user';
+const API = String(((self.RENTAL_CONFIG || {}).api) || '').trim();
+const API_OK = !!window.__RENTAL_DEMO || /^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/.test(API) || /^\/api$/.test(API);
+const UA = navigator.userAgent || '';
+const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/i.test(UA);
+const IS_MOBILE = IS_IOS || IS_ANDROID;
+const IN_APP = /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\/|everytimeApp|DaumApps/i.test(UA);
+const IOS_SAFARI = IS_IOS && !IN_APP && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(UA);
+const STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+const ST_CLS = { '대기': 'warn', '승인': 'ok', '거절': 'bad', '반납완료': 'info', '취소': 'mute' };
+const DOWK = ['', '월', '화', '수', '목', '금', '토', '일'];
+
+let B = null;                      // 서버에서 받은 앱 정보
+let LB = {};                       // 화면 문구
+let V = { view: '', p: {} };       // 현재 화면
+let ME = null;                     // 로그인한 학생
+let DEFER = null;                  // 안드로이드 설치 프롬프트
+const MY = { list: [], loaded: false, busy: false };
+const ADM = { token: '', me: null, cfg: null, tab: 'req', f: { status: '대기', typeId: '', q: '', category: '' }, data: null, sel: new Set(), pending: null,
+  users: null, uf: { q: '', group: '', joined: '' }, usel: new Set() };
+
+/* ═════════ 기본 도구 ═════════ */
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const yes = v => v === true || /^(y|yes|true|1|on)$/i.test(String(v == null ? '' : v));
+const L = (k, d) => (LB && LB[k] != null && String(LB[k]) !== '') ? String(LB[k]) : (d !== undefined ? d : k);
+const stName = s => L('st.' + s, s);
+const MEM = {};
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('rent.' + k); return v == null ? (k in MEM ? MEM[k] : d) : JSON.parse(v); } catch (e) { return k in MEM ? MEM[k] : d; } },
+  set(k, v) { MEM[k] = v; try { localStorage.setItem('rent.' + k, JSON.stringify(v)); } catch (e) { } },
+};
+async function rpc(fn, ...args) {
+  if (window.__RENTAL_DEMO) return window.__RENTAL_DEMO(fn, args);
+  let res;
+  try { res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args }) }); }
+  catch (e) { throw new Error('서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.'); }
+  let j;
+  try { j = await res.json(); } catch (e) { throw new Error('서버 응답을 읽지 못했습니다. config.js의 서버 주소와 배포 설정(액세스: 모든 사용자)을 확인해 주세요.'); }
+  if (!j || !j.ok) throw new Error((j && j.error) || '서버 오류');
+  return j.result;
+}
+const U = { token: store.get('utoken', '') };
+function uapi(fn, ...args) {
+  return rpc(fn, U.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { userSignedOut(); throw new Error('로그인이 만료되었습니다. 다시 로그인해 주세요.'); } throw e; });
+}
+function aapi(fn, ...args) {
+  return rpc(fn, ADM.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { ADM.token = ''; ADM.me = null; store.set('atoken', ''); viewAdminLogin(); throw new Error('로그인이 만료되었습니다. 다시 로그인해 주세요.'); } throw e; });
+}
+function errMsg(e) { return String((e && e.message) || e || '오류').replace(/^(Error|Exception):\s*/i, ''); }
+function toast(msg, kind, ms) { const el = document.createElement('div'); el.className = 'toast ' + (kind || ''); el.textContent = msg; $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms || 3800); }
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('복사했어요', 'ok'); }
+  catch (e) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); toast('복사했어요', 'ok'); } catch (e2) { toast('복사하지 못했어요. 길게 눌러 직접 복사해 주세요.', 'bad'); } ta.remove(); }
+}
+function deviceName() {
+  const os = IS_IOS ? (/iPad/.test(UA) ? 'iPad' : 'iPhone') : IS_ANDROID ? 'Android' : /Mac/.test(UA) ? 'Mac' : /Windows/.test(UA) ? 'Windows' : '기기';
+  return os + (STANDALONE ? ' 앱' : ' 브라우저');
+}
+function kParts(k) { return k.split('-').map(Number); }
+function keyAdd(k, n) { const [y, m, d] = kParts(k); const t = new Date(Date.UTC(y, m - 1, d + n)); return t.getUTCFullYear() + '-' + pad(t.getUTCMonth() + 1) + '-' + pad(t.getUTCDate()); }
+function dowOf(k) { const [y, m, d] = kParts(k); const w = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); return w === 0 ? 7 : w; }
+function ymAdd(ym, n) { const [y, m] = kParts(ym); const t = new Date(Date.UTC(y, m - 1 + n, 1)); return t.getUTCFullYear() + '-' + pad(t.getUTCMonth() + 1); }
+function daysIn(ym) { const [y, m] = kParts(ym); return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
+function isBiz(k) { return dowOf(k) <= 5 && !(B.holidays || {})[k]; }
+function fmtK(k) { if (!k) return ''; const [, m, d] = kParts(k); return m + '월 ' + d + '일 (' + DOWK[dowOf(k)] + ')'; }
+function timeOpts(sel, from, to) {
+  let h = ''; for (let m = (from || 7) * 60; m <= (to || 22) * 60; m += 30) { const v = pad(Math.floor(m / 60)) + ':' + pad(m % 60); h += '<option' + (v === sel ? ' selected' : '') + '>' + v + '</option>'; }
+  if (sel && h.indexOf('>' + sel + '<') < 0) h = '<option selected>' + esc(sel) + '</option>' + h;
+  return h;
+}
+const typeById = id => (B.types || []).find(t => t.id === id);
+const itemById = id => (B.items || []).find(i => i.id === id);
+function b64u(s) { const pad4 = '='.repeat((4 - s.length % 4) % 4); const b = atob((s + pad4).replace(/-/g, '+').replace(/_/g, '/')); const a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+function appBase() { return location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, ''); }
+
+/* ═════════ 모달·폼 ═════════ */
+function modal(html) {
+  const m = $('#modal'); m.innerHTML = '<div class="box">' + html + '</div>'; m.hidden = false;
+  const close = () => { m.hidden = true; m.innerHTML = ''; };
+  m.onclick = e => { if (e.target === m) close(); };
+  return { el: $('.box', m), close: close };
+}
+function confirmBox(msg, opt) {
+  opt = opt || {};
+  return new Promise(res => {
+    const m = modal('<h2>' + esc(opt.title || '확인') + '</h2><p style="white-space:pre-line">' + esc(msg) + '</p><div class="acts"><button class="btn ghost" id="mNo">취소</button><button class="btn ' + (opt.danger ? 'bad' : 'pri') + '" id="mOk">' + esc(opt.ok || '확인') + '</button></div>');
+    $('#mNo', m.el).onclick = () => { m.close(); res(false); };
+    $('#mOk', m.el).onclick = () => { m.close(); res(true); };
+  });
+}
+function promptBox(title, opt) {
+  opt = opt || {};
+  return new Promise(res => {
+    const m = modal('<h2>' + esc(title) + '</h2>' + (opt.desc ? '<p class="muted small">' + esc(opt.desc) + '</p>' : '') +
+      '<label class="f"><span>' + esc(opt.label || '') + (opt.required ? ' <b class="req">*</b>' : '') + '</span><textarea id="mTxt" rows="3" placeholder="' + esc(opt.placeholder || '') + '">' + esc(opt.value || '') + '</textarea></label>' +
+      '<div class="acts"><button class="btn ghost" id="mNo">취소</button><button class="btn ' + (opt.danger ? 'bad' : 'pri') + '" id="mOk">' + esc(opt.ok || '확인') + '</button></div>');
+    $('#mTxt', m.el).focus();
+    $('#mNo', m.el).onclick = () => { m.close(); res(null); };
+    $('#mOk', m.el).onclick = () => { const v = $('#mTxt', m.el).value.trim(); if (opt.required && !v) { toast('내용을 입력해 주세요.', 'bad'); return; } m.close(); res(v); };
+  });
+}
+function formHTML(defs, v) {
+  return defs.map(d => {
+    const val = v[d.k] !== undefined && v[d.k] !== null ? v[d.k] : (d.def !== undefined ? d.def : '');
+    let inp = '';
+    if (d.kind === 'textarea') inp = '<textarea name="' + d.k + '" rows="' + (d.rows || 3) + '">' + esc(val) + '</textarea>';
+    else if (d.kind === 'yn') inp = '<label class="check" style="margin-top:0"><input type="checkbox" name="' + d.k + '"' + (yes(val) ? ' checked' : '') + '><span>' + esc(d.on || '예') + '</span></label>';
+    else if (d.kind === 'select') inp = '<select name="' + d.k + '">' + d.options.map(o => '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+    else if (d.kind === 'days') inp = '<div class="checks">' + [1, 2, 3, 4, 5, 6, 7].map(n => '<label><input type="checkbox" name="' + d.k + '" value="' + n + '"' + ((val || []).map(Number).indexOf(n) >= 0 ? ' checked' : '') + '>' + DOWK[n] + '</label>').join('') + '</div>';
+    else if (d.kind === 'multi') inp = d.options.length ? '<div class="checks">' + d.options.map(o => '<label><input type="checkbox" name="' + d.k + '" value="' + esc(o[0]) + '"' + ((val || []).indexOf(o[0]) >= 0 ? ' checked' : '') + '>' + esc(o[1]) + '</label>').join('') + '</div>' : '<div class="muted small">' + esc(d.empty || '선택할 항목이 없습니다.') + '</div>';
+    else inp = '<input name="' + d.k + '" type="' + ({ number: 'number', time: 'time', color: 'color', date: 'date', email: 'email', password: 'password' }[d.kind] || 'text') + '" value="' + esc(val) + '"' + (d.ph ? ' placeholder="' + esc(d.ph) + '"' : '') + (d.list ? ' list="dl_' + d.k + '"' : '') + (d.ro ? ' readonly' : '') + '>' + (d.list ? '<datalist id="dl_' + d.k + '">' + d.list.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' : '');
+    return '<label class="f"><span>' + esc(d.label) + (d.req ? ' <b class="req">*</b>' : '') + '</span>' + inp + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</label>';
+  }).join('');
+}
+function formRead(el, defs) {
+  const o = {};
+  defs.forEach(d => {
+    const q = $$('[name="' + d.k + '"]', el);
+    if (d.kind === 'yn') o[d.k] = !!(q[0] && q[0].checked);
+    else if (d.kind === 'days') o[d.k] = q.filter(x => x.checked).map(x => Number(x.value));
+    else if (d.kind === 'multi') o[d.k] = q.filter(x => x.checked).map(x => x.value);
+    else o[d.k] = q[0] ? q[0].value.trim() : '';
+  });
+  return o;
+}
+function formModal(title, defs, values, opt) {
+  opt = opt || {};
+  const m = modal('<h2>' + esc(title) + '</h2>' + (opt.desc ? '<p class="muted small">' + esc(opt.desc) + '</p>' : '') + '<div id="mForm">' + formHTML(defs, values || {}) + '</div>' + (opt.extra || '') +
+    '<div class="acts">' + (opt.onDelete ? '<button class="btn bad" id="mDel" style="margin-right:auto">삭제</button>' : '') + '<button class="btn ghost" id="mNo">닫기</button><button class="btn pri" id="mOk">저장</button></div>');
+  $('#mNo', m.el).onclick = m.close;
+  if (opt.onDelete) $('#mDel', m.el).onclick = async () => { if (await confirmBox(opt.deleteMsg || '정말 삭제할까요?', { danger: true, ok: '삭제' })) { try { await opt.onDelete(); toast('삭제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } } else formModal(title, defs, values, opt); };
+  $('#mOk', m.el).onclick = async () => {
+    const v = Object.assign({}, values || {}, formRead($('#mForm', m.el), defs));
+    const miss = defs.find(d => d.req && !String(v[d.k] || '').trim());
+    if (miss) { toast('"' + miss.label + '"을(를) 입력해 주세요.', 'bad'); return; }
+    const b = $('#mOk', m.el); b.disabled = true; b.textContent = '저장 중…';
+    try { await opt.onSave(v); m.close(); toast('저장했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); b.disabled = false; b.textContent = '저장'; }
+  };
+  if (opt.onOpen) opt.onOpen(m);
+  return m;
+}
+
+/* ═════════ 공통 화면 틀 ═════════ */
+function setApp(html) { $('#app').innerHTML = html; }
+function applyTheme() {
+  const name = MODE === 'admin' ? '대여 관리' : ((B && B.settings && B.settings.appName) || '영상콘텐츠과 통합 대여');
+  const acc = (B && B.settings && B.settings.accentColor) || '';
+  if (/^#[0-9a-f]{3,8}$/i.test(acc)) document.documentElement.style.setProperty('--acc', acc);
+  $('#appName').textContent = name;
+  const notice = B && B.settings && B.settings.notice;
+  $('#topNotice').innerHTML = notice && MODE === 'user' ? '<div class="notice">📢 ' + esc(notice) + '</div>' : '';
+  $('#foot').innerHTML = '<span>' + esc((B && B.settings && B.settings.orgName) || '') + '</span><span>' +
+    (MODE === 'admin' ? '<a href="./">학생용 앱 열기</a>' : '<a href="./admin.html">관리자</a>') + '</span>';
+}
+function go(view, p) { V = { view: view, p: p || {} }; render(); window.scrollTo(0, 0); }
+function render() {
+  renderNav();
+  const f = { install: viewInstall, login: viewLogin, join: viewJoin, list: viewList, item: viewItem, apply: viewApply, done: viewDone, my: viewMy,
+    board: viewBoard, guide: viewGuide, cart: viewCart, account: viewAccount, admin: viewAdmin }[V.view] || viewList;
+  f(V.p);
+}
+function cart() { return store.get('cart', []); }
+function setCart(c) { store.set('cart', c); renderNav(); }
+function sig(r) { return r.status + ':' + (r.notices || []).length; }
+function unseenCount() { const seen = store.get('seen', {}); return MY.list.filter(r => seen[r.id] !== undefined && seen[r.id] !== sig(r)).length; }
+function renderNav() {
+  const nav = $('#nav');
+  if (MODE === 'admin' || !B || !ME || ['install', 'login', 'join'].indexOf(V.view) >= 0) { nav.innerHTML = ''; return; }
+  const on = v => V.view === v ? ' class="on"' : '';
+  let h = (B.types || []).map(t => '<button data-act="type" data-id="' + esc(t.id) + '"' + (((V.view === 'list' || V.view === 'item' || V.view === 'apply') && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' class="on"' : '') + '>' + esc(t.icon) + ' ' + esc(t.name) + '</button>').join('');
+  if (yes(L('show.board', 'Y'))) h += '<button data-act="nav" data-view="board"' + on('board') + '>📅 ' + esc(L('nav.board')) + '</button>';
+  const n = unseenCount();
+  h += '<button data-act="nav" data-view="my"' + on('my') + '>🔔 ' + esc(L('nav.my')) + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
+  if (yes(L('show.guide', 'Y'))) h += '<button data-act="nav" data-view="guide"' + on('guide') + '>📖 ' + esc(L('nav.guide')) + '</button>';
+  if ((B.types || []).some(t => t.cart)) { const c = cart().length; h += '<button data-act="nav" data-view="cart"' + on('cart') + '>🧺 ' + esc(L('nav.cart')) + (c ? '<span class="dot soft">' + c + '</span>' : '') + '</button>'; }
+  h += '<button data-act="nav" data-view="account"' + on('account') + '>👤 ' + esc(L('nav.account')) + '</button>';
+  nav.innerHTML = h;
+}
+function typeNotice(t, open) {
+  let h = '';
+  if (t.notice) h += '<div class="notice">' + esc(t.notice) + '</div>';
+  if (open !== undefined ? !open : !t.applyOpen) h += '<div class="alert bad">⏰ 지금은 신청 시간이 아닙니다. ' + esc(t.applyMsg || '') + '</div>';
+  return h;
+}
+function viewConfigError() {
+  setApp('<div class="card mt2" style="max-width:560px;margin-left:auto;margin-right:auto"><h1 style="margin-top:0">서버 주소 설정이 필요합니다</h1><p>앱 폴더의 <b>config.js</b> 파일에 Apps Script 웹 앱 주소(…/exec)를 넣고 다시 올려 주세요.</p><code class="url">' + esc(API || '(비어 있음)') + '</code></div>');
+}
+function viewFatal(e) {
+  setApp('<div class="card mt2" style="max-width:560px;margin-left:auto;margin-right:auto"><h1 style="margin-top:0">연결하지 못했습니다</h1><div class="alert bad">' + esc(errMsg(e)) + '</div><button class="btn pri mt" onclick="location.reload()">다시 시도</button></div>');
+}
+
+/* ═════════ 설치 안내 ═════════ */
+const SHARE_SVG = '<svg class="ios-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+function viewInstall() {
+  const name = (B && B.settings && B.settings.appName) || '영상콘텐츠과 통합 대여';
+  const icon = MODE === 'admin' ? 'icons/admin-192.png' : 'icons/icon-192.png';
+  let body = '';
+  if (IN_APP) {
+    const ext = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href.split('#')[0]);
+    body = '<div class="alert warn" style="text-align:left">지금은 카카오톡 같은 앱 안의 브라우저로 열려 있어 설치할 수 없어요.</div>' +
+      (/KAKAOTALK/i.test(UA) ? '<a class="btn pri block mt" href="' + esc(ext) + '">' + (IS_IOS ? 'Safari로 열기' : 'Chrome으로 열기') + '</a>' : '') +
+      '<ol><li>오른쪽 위(또는 아래)의 <b>⋯</b> 메뉴를 누르세요.</li><li><b>' + (IS_IOS ? 'Safari로 열기' : '다른 브라우저로 열기') + '</b>를 고르세요.</li><li>열린 화면에서 설치를 이어서 하세요.</li></ol>';
+  } else if (IS_IOS) {
+    body = (IOS_SAFARI ? '' : '<div class="alert warn" style="text-align:left">아이폰은 <b>Safari</b>에서 설치해야 알림까지 잘 됩니다. 이 주소를 Safari로 열어 주세요.</div>') +
+      '<ol><li>화면 아래(아이패드는 위)의 <b>공유</b> 버튼 ' + SHARE_SVG + ' 을 누르세요.</li><li>목록을 내려 <b>홈 화면에 추가</b>를 누르세요.</li><li>오른쪽 위 <b>추가</b>를 누르면 홈 화면에 아이콘이 생깁니다.</li><li>홈 화면의 <b>' + esc(MODE === 'admin' ? '대여 관리' : '영상 대여') + '</b> 아이콘으로 앱을 여세요.</li></ol>' +
+      '<p class="small muted">애플 정책상 아이폰은 버튼 한 번으로 설치할 수 없어 위 순서로 추가합니다. 알림은 iOS 16.4 이상에서 받을 수 있어요.</p>' +
+      (IOS_SAFARI ? '<div class="pointer" aria-hidden="true">⬇️</div>' : '');
+  } else if (DEFER) {
+    body = '<button class="btn pri block mt" data-act="doinstall" style="font-size:17px;padding:14px">📲 앱 설치하기</button><p class="small muted">설치하면 홈 화면에 아이콘이 생깁니다.</p>';
+  } else if (IS_ANDROID) {
+    body = '<p>설치 버튼이 곧 나타나요. 나타나지 않으면:</p><ol><li>Chrome 오른쪽 위 <b>⋮</b> 메뉴를 누르세요.</li><li><b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 누르세요.</li></ol>';
+  } else {
+    body = '<p>휴대폰으로 아래 QR을 찍어 설치하세요.</p><div class="qr mt">' + qrImg(location.href.split('#')[0]) + '</div>' +
+      (DEFER ? '<button class="btn pri block mt" data-act="doinstall">이 컴퓨터에 설치</button>' : '');
+  }
+  setApp('<div class="install"><img class="logo-lg" src="' + icon + '" alt=""><h1>' + esc(L('install.title', '앱 설치')) + '</h1><p class="sub">' + esc(name) + '<br>' + esc(L('install.desc', '')) + '</p><div class="card" style="text-align:center">' + body + '</div>' +
+    '<button class="linkbtn mt" data-act="skipinstall">설치하지 않고 브라우저에서 계속</button></div>');
+}
+function qrImg(text) {
+  try { if (!window.qrcode) return ''; const q = qrcode(0, 'M'); q.addData(text); q.make(); return '<img alt="QR" src="' + q.createDataURL(6, 2) + '">'; } catch (e) { return ''; }
+}
+
+/* ═════════ 로그인·가입 ═════════ */
+function authHead(t, d) {
+  const icon = MODE === 'admin' ? 'icons/admin-192.png' : 'icons/icon-192.png';
+  return '<img class="logo-lg" src="' + icon + '" alt=""><h1>' + esc(t) + '</h1><p class="sub">' + esc(d) + '</p>';
+}
+function viewLogin() {
+  setApp('<div class="authbox">' + authHead(L('login.title', '로그인'), L('login.desc', '')) + '<div class="card">' +
+    '<label class="f" style="margin-top:0"><span>이메일 또는 학번</span><input id="lgId" autocomplete="username" inputmode="email" value="' + esc(store.get('lastLogin', '')) + '"></label>' +
+    '<label class="f"><span>비밀번호</span><input id="lgPw" type="password" autocomplete="current-password"></label>' +
+    '<button class="btn pri block mt" data-act="login">로그인</button><div id="lgMsg"></div>' +
+    '<p class="help center">한 번 로그인하면 앱을 껐다 켜도 자동으로 들어옵니다. 비밀번호를 잊었다면 담당 조교에게 초기화를 요청하세요.</p></div>' +
+    '<div class="center mt"><button class="linkbtn" data-act="tojoin">' + esc(L('join.title', '처음 가입하기')) + '</button></div></div>');
+  $('#lgPw').onkeydown = e => { if (e.key === 'Enter') ACT.login(); };
+}
+function viewJoin(p) {
+  if (!p.step) p.step = 1;
+  let h = '<div class="authbox">' + authHead(L('join.title', '처음 가입하기'), L('join.desc', '')) + '<div class="card">';
+  if (p.step === 1) {
+    h += '<label class="f" style="margin-top:0"><span>학번 <b class="req">*</b></span><input id="jSid" inputmode="numeric" value="' + esc(p.studentId || '') + '"></label>' +
+      '<label class="f"><span>이름 <b class="req">*</b></span><input id="jName" autocomplete="name" value="' + esc(p.name || '') + '"></label>' +
+      '<button class="btn pri block mt" data-act="joincheck">명단 확인</button>';
+  } else {
+    h += '<div class="alert ok">✅ ' + esc(p.name) + ' (' + esc(p.studentId) + ') 님, 학과 명단에서 확인되었습니다.</div>' +
+      '<label class="f"><span>이메일 (로그인 아이디) <b class="req">*</b></span><input id="jEm" type="email" autocomplete="email" placeholder="학교 메일 권장"></label>' +
+      '<label class="f"><span>비밀번호 (6자 이상) <b class="req">*</b></span><input id="jPw" type="password" autocomplete="new-password"></label>' +
+      '<label class="f"><span>비밀번호 확인 <b class="req">*</b></span><input id="jPw2" type="password" autocomplete="new-password"></label>' +
+      '<label class="f"><span>' + esc(L('field.phone', '연락처')) + ' <b class="req">*</b></span><input id="jPh" type="tel" inputmode="tel" placeholder="010-0000-0000"></label>' +
+      '<label class="check"><input type="checkbox" id="jAgree"><span>개인정보(이름·학번·연락처·이메일) 수집·이용에 동의합니다. <span class="muted small">대여 관리와 알림 목적으로만 쓰입니다.</span></span></label>' +
+      '<button class="btn pri block mt" data-act="joindo">가입하고 시작하기</button>';
+  }
+  h += '<div id="jMsg"></div></div><div class="center mt"><button class="linkbtn" data-act="tologin">이미 가입했어요 · 로그인</button></div></div>';
+  setApp(h);
+}
+function userSignedIn(r) {
+  U.token = r.token; store.set('utoken', r.token); ME = r.me;
+  MY.list = []; MY.loaded = false; store.set('seen', {});
+  start();
+}
+function userSignedOut() { U.token = ''; ME = null; store.set('utoken', ''); MY.list = []; MY.loaded = false; if (MODE === 'user') go('login'); }
+
+/* ═════════ 목록 ═════════ */
+function viewList(p) {
+  const t = typeById(p.typeId) || (B.types || [])[0];
+  if (!t) { setApp('<div class="empty">등록된 대여 유형이 없습니다. 관리자 앱에서 유형을 추가해 주세요.</div>'); return; }
+  p.typeId = t.id;
+  const all = B.items.filter(i => i.typeId === t.id && !i.accOnly);
+  const cats = Array.from(new Set(all.map(i => i.category).filter(Boolean)));
+  setApp('<h1>' + esc(t.icon) + ' ' + esc(t.name) + '</h1><p class="sub">' + esc(t.desc) + (t.desc ? ' · ' : '') + '전체 ' + all.length + '종' +
+    (t.mode === 'days' ? ' · ' + esc(L('avail.today')) + ' ' + all.filter(i => i.availToday > 0 && i.allowed).length + '종' : '') + '</p>' + typeNotice(t) +
+    (cats.length > 1 ? '<div class="chips">' + [''].concat(cats).map(c => '<button class="chip' + ((p.cat || '') === c ? ' on' : '') + '" data-act="cat" data-cat="' + esc(c) + '">' + esc(c || '전체') + '</button>').join('') + '</div>' : '<div style="height:12px"></div>') +
+    '<div class="row" style="margin-bottom:12px"><input id="q" placeholder="🔍 이름으로 검색" value="' + esc(p.q || '') + '"></div><div class="grid" id="grid"></div>');
+  const draw = () => {
+    const q = (p.q || '').trim().toLowerCase();
+    const list = all.filter(i => (!p.cat || i.category === p.cat) && (!q || (i.name + ' ' + i.desc + ' ' + i.category).toLowerCase().indexOf(q) >= 0));
+    $('#grid').innerHTML = list.map(i => itemCard(i, t)).join('') || '<div class="empty" style="grid-column:1/-1">검색 결과가 없습니다.</div>';
+  };
+  $('#q').oninput = e => { p.q = e.target.value; draw(); };
+  draw();
+}
+function itemCard(i, t) {
+  const pct = i.total ? Math.round(i.availToday / i.total * 100) : 0;
+  const cls = i.availToday <= 0 ? 'r' : (pct < 35 ? 'y' : 'g');
+  return '<div class="card item' + (i.allowed ? '' : ' noperm') + '"><div class="ihead">' + (i.image ? '<img class="thumb" src="' + esc(i.image) + '" alt="">' : '<div class="ico">' + esc(t.icon) + '</div>') +
+    '<div class="grow"><div class="iname">' + esc(i.name) + '</div><div class="tags">' + (i.category ? '<span class="tag">' + esc(i.category) + '</span>' : '') + (i.eligText ? '<span class="tag ' + (i.allowed ? 'elig' : 'no') + '">' + (i.allowed ? '' : '🔒 ') + esc(i.eligText) + '</span>' : '') + '</div></div></div>' +
+    (i.desc ? '<div class="idesc">' + esc(i.desc) + '</div>' : '') +
+    (t.mode === 'days' ? '<div class="avail"><span class="muted small">' + esc(L('avail.today')) + (i.maxPer ? ' · 1인 최대 ' + i.maxPer + '개' : '') + '</span><span><b class="v ' + cls + '">' + i.availToday + '</b><span class="muted small"> / ' + i.total + '개</span></span></div><div class="bar"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' : '') +
+    '<div class="row mt">' + (i.allowed ? (t.cart ? '<button class="btn sm ghost" data-act="addcart" data-id="' + esc(i.id) + '">＋ ' + esc(L('btn.addCart')) + '</button>' : '') +
+      '<button class="btn sm pri grow" data-act="item" data-id="' + esc(i.id) + '">' + esc(t.mode === 'hours' ? L('btn.detailHours') : L('btn.detail')) + '</button>'
+      : '<button class="btn sm ghost grow" data-act="item" data-id="' + esc(i.id) + '">' + esc(L('noperm')) + ' · 현황 보기</button>') + '</div></div>';
+}
+function addCart(id) {
+  const it = itemById(id); if (!it) return;
+  if (!it.allowed) { toast(L('noperm') + ': ' + it.eligText, 'bad'); return; }
+  const c = cart();
+  if (c.some(x => x.id === id)) { toast('이미 ' + L('nav.cart') + '에 있어요.'); return; }
+  if (c.length && itemById(c[0].id) && itemById(c[0].id).typeId !== it.typeId) { toast(L('nav.cart') + '에는 같은 유형만 담을 수 있어요.', 'bad'); return; }
+  c.push({ id: id, qty: 1, acc: {} }); setCart(c);
+  toast('🧺 ' + it.name + '을(를) ' + L('nav.cart') + '에 담았어요.', 'ok');
+}
+
+/* ═════════ 품목 상세 (달력) ═════════ */
+function viewItem(p) {
+  const it = itemById(p.itemId); if (!it) { go('list'); return; }
+  const t = typeById(it.typeId);
+  p.typeId = t.id;
+  if (!p.ym) p.ym = (t.earliest || B.today).slice(0, 7);
+  if (!p.months) p.months = {};
+  if (!p.qty) p.qty = 1;
+  if (!p.acc) p.acc = {};
+  if (!p.sh) p.sh = t.defaultStart; if (!p.eh) p.eh = t.defaultEnd;
+  setApp('<div class="muted small mt"><a href="#" data-act="type" data-id="' + esc(t.id) + '">' + esc(t.name) + '</a> › ' + esc(it.name) + '</div>' +
+    '<div class="card mt"><div class="ihead row" style="align-items:flex-start;gap:12px">' + (it.image ? '<img class="thumb" src="' + esc(it.image) + '" alt="">' : '<div class="ico">' + esc(t.icon) + '</div>') +
+    '<div class="grow"><h1 style="margin:0">' + esc(it.name) + '</h1><div class="tags">' + (it.category ? '<span class="tag">' + esc(it.category) + '</span>' : '') + (it.eligText ? '<span class="tag ' + (it.allowed ? 'elig' : 'no') + '">' + esc(it.eligText) + '</span>' : '') +
+    (t.mode === 'days' ? '<span class="tag">총 ' + it.total + '개 보유' + (it.maxPer ? ' · 1인 최대 ' + it.maxPer + '개' : '') + '</span>' : '') + '</div>' + (it.desc ? '<div class="idesc">' + esc(it.desc) + '</div>' : '') + '</div>' +
+    (t.cart && it.allowed ? '<button class="btn sm ghost" data-act="addcart" data-id="' + esc(it.id) + '">＋ ' + esc(L('btn.addCart')) + '</button>' : '') + '</div></div>' +
+    (it.allowed ? '' : '<div class="alert bad">🔒 ' + esc(L('noperm')) + ' — 필요한 권한: ' + esc(it.eligText) + '. 권한이 필요하면 담당 조교에게 문의하세요.</div>') +
+    typeNotice(t) +
+    '<div class="two mt"><div class="card" id="calBox"></div><div class="card" id="pick"></div></div>');
+  drawCal(); drawPick(); loadMonth();
+}
+async function loadMonth() {
+  const p = V.p, ym = p.ym;
+  if (p.months[ym]) { drawCal(); return; }
+  try { const r = await uapi('api_month', p.itemId, ym); p.months[ym] = r.days; if (V.p === p) { drawCal(); drawPick(); } }
+  catch (e) { toast(errMsg(e), 'bad'); }
+}
+function calGrid(ym, cell) {
+  let h = '<div class="cal">' + ['일', '월', '화', '수', '목', '금', '토'].map(x => '<div class="h">' + x + '</div>').join('');
+  const lead = dowOf(ym + '-01') % 7;
+  for (let i = 0; i < lead; i++) h += '<div class="blank"></div>';
+  for (let d = 1; d <= daysIn(ym); d++) h += cell(ym + '-' + pad(d), d);
+  return h + '</div>';
+}
+function dayNumCls(k) { const w = dowOf(k); return (w === 7 || (B.holidays || {})[k]) ? 'sun' : (w === 6 ? 'sat' : ''); }
+function drawCal() {
+  const p = V.p, it = itemById(p.itemId), t = typeById(it.typeId), ym = p.ym;
+  const days = p.months[ym]; const map = {}; (days || []).forEach(d => { map[d.key] = d; });
+  const earliest = t.earliest || B.today;
+  const s = p.s, e = p.e || p.s;
+  const cell = (k, d) => {
+    const info = map[k]; const off = k < earliest || !it.allowed;
+    let val = '';
+    if (info && k >= earliest) {
+      if (t.mode === 'hours') { const n = (info.bookings || []).length; val = n ? '<span class="v y">예약 ' + n + '</span>' : '<span class="v g">비어있음</span>'; }
+      else { const c = info.avail <= 0 ? 'r' : (info.avail / Math.max(1, info.total) < .35 ? 'y' : 'g'); val = '<span class="v ' + c + '">' + info.avail + '개</span>'; }
+    } else if (!info && k >= earliest) val = '<span class="muted">·</span>';
+    const cls = ['d', off ? 'off' : '', k === B.today ? 'today' : '', (s && k >= s && k <= e) ? (k === s || k === p.e ? 'sel' : 'inr') : ''].join(' ');
+    return '<button class="' + cls + '" data-act="pickday" data-k="' + k + '"' + (off ? ' disabled' : '') + ' title="' + esc((B.holidays || {})[k] || '') + '"><span class="n ' + dayNumCls(k) + '">' + d + '</span>' + val + '</button>';
+  };
+  $('#calBox').innerHTML = '<div class="calhead"><b>' + ym.replace('-', '년 ') + '월</b><div class="row"><button class="btn sm ghost" data-act="ym" data-n="-1" aria-label="이전 달">‹</button><button class="btn sm ghost" data-act="ym" data-n="1" aria-label="다음 달">›</button></div></div>' +
+    (days ? '' : '<div class="muted small" style="margin-bottom:6px">달력 불러오는 중…</div>') + calGrid(ym, cell) +
+    '<div class="legend">' + (t.mode === 'hours' ? '<span>날짜를 누르면 그날 예약·수업 시간이 보입니다.</span>' : '<span><b style="background:var(--ok)"></b>여유</span><span><b style="background:var(--warn)"></b>보통</span><span><b style="background:var(--bad)"></b>없음</span><span>날짜를 두 번 눌러 기간 선택</span>') + '</div>' +
+    '<div class="help">가장 빠른 ' + (t.mode === 'hours' ? '사용' : '대여') + ' 가능일: ' + fmtK(earliest) + (t.noWeekendStart ? ' · 시작일은 평일만 가능' : '') + '</div>';
+}
+function pickDay(k) {
+  const p = V.p, t = typeById(itemById(p.itemId).typeId);
+  if (t.mode === 'hours') { p.s = k; p.e = null; }
+  else if (!p.s || p.e || k < p.s) {
+    if (t.noWeekendStart && !isBiz(k)) { toast('시작일은 주말·공휴일로 지정할 수 없어요. 평일을 골라 주세요.', 'bad'); return; }
+    p.s = k; p.e = null;
+  } else p.e = k;
+  p.chk = null; drawCal(); drawPick(); if (p.s && (t.mode === 'hours' || p.e)) checkPick();
+}
+function pickRange() {
+  const p = V.p, t = typeById(itemById(p.itemId).typeId);
+  if (!p.s) return null;
+  if (t.mode === 'hours') return { start: p.s + 'T' + p.sh, end: p.s + 'T' + p.eh };
+  if (!p.e) return null;
+  return { start: p.s + 'T' + p.sh, end: p.e + 'T' + p.eh };
+}
+const checkPick = debounce(async () => {
+  const p = V.p; const it = itemById(p.itemId); const r = pickRange(); if (!r) return;
+  p.checking = true; drawPick();
+  try { const res = await uapi('api_check', { typeId: it.typeId, start: r.start, end: r.end, itemIds: [it.id].concat(it.accessories) }); if (V.p === p) p.chk = res; }
+  catch (e) { toast(errMsg(e), 'bad'); }
+  p.checking = false; if (V.p === p) drawPick();
+}, 250);
+function stepper(act, id, val, max, min) {
+  return '<span class="stepper"><button type="button" data-act="' + act + '" data-id="' + esc(id) + '" data-d="-1"' + (val <= (min || 0) ? ' disabled' : '') + ' aria-label="빼기">−</button><span>' + val + '</span><button type="button" data-act="' + act + '" data-id="' + esc(id) + '" data-d="1"' + (val >= max ? ' disabled' : '') + ' aria-label="더하기">+</button></span>';
+}
+function drawPick() {
+  const p = V.p, it = itemById(p.itemId), t = typeById(it.typeId);
+  let h = '';
+  if (t.mode === 'hours') {
+    h += '<h3>🕘 사용 날짜·시간</h3>';
+    if (!p.s) h += '<p class="muted">왼쪽 달력에서 날짜를 눌러 주세요.</p>';
+    else {
+      const info = (p.months[p.s.slice(0, 7)] || []).find(d => d.key === p.s);
+      h += '<div class="big" style="font-size:20px">' + fmtK(p.s) + '</div>';
+      const bk = info ? (info.bookings || []) : [];
+      h += '<div class="mt small muted">이날 예약·수업</div>' + (bk.length ? '<ul class="tl">' + bk.map(b => '<li>' + esc(b.from) + ' ~ ' + esc(b.to) + ' · ' + (b.block ? '📚 ' : '') + esc(b.who) + (b.block ? '' : ' <span class="pill ' + (ST_CLS[b.status] || 'mute') + '">' + esc(stName(b.status)) + '</span>') + '</li>').join('') + '</ul>' : '<div class="alert ok">예약이 없습니다. 원하는 시간을 고르세요.</div>');
+      h += '<div class="row mt"><label class="f grow" style="margin:0"><span>시작</span><select id="sh">' + timeOpts(p.sh) + '</select></label><label class="f grow" style="margin:0"><span>종료</span><select id="eh">' + timeOpts(p.eh) + '</select></label></div>';
+    }
+  } else {
+    h += '<h3>📅 대여 기간</h3><div class="row"><label class="f grow" style="margin:0"><span>대여 시작</span><div class="muted">' + (p.s ? fmtK(p.s) : '날짜 선택') + '</div><select id="sh" class="mt" ' + (p.s ? '' : 'disabled') + '>' + timeOpts(p.sh) + '</select></label>' +
+      '<label class="f grow" style="margin:0"><span>반납 예정</span><div class="muted">' + (p.e ? fmtK(p.e) : (p.s ? '반납일을 눌러 주세요' : '-')) + '</div><select id="eh" class="mt" ' + (p.e ? '' : 'disabled') + '>' + timeOpts(p.eh) + '</select></label></div>';
+  }
+  const r = pickRange();
+  if (!it.allowed) h += '<div class="alert bad mt">🔒 ' + esc(L('noperm')) + '</div>';
+  else if (r) {
+    if (p.checking || !p.chk) h += '<div class="loading" style="padding:18px 0"><div class="spin"></div>재고 확인 중…</div>';
+    else {
+      const c = p.chk; const av = c.avail[it.id] || 0;
+      c.rule.errors.forEach(x => { h += '<div class="alert bad">' + esc(x) + '</div>'; });
+      c.rule.warnings.forEach(x => { h += '<div class="alert warn">⚠️ ' + esc(x) + (c.rule.needApproval ? '\n기준을 넘는 대여는 ' + esc(t.approvalLabel || '사전 승인') + ' 후 신청할 수 있습니다.' : '') + '</div>'; });
+      if (t.mode === 'hours') h += av > 0 ? '<div class="alert ok">✅ 선택한 시간에 신청할 수 있어요.</div>' : '<div class="alert bad">선택한 시간에 다른 예약·수업이 있어요.</div>';
+      else {
+        h += '<div class="alert ' + (av > 0 ? 'ok' : 'bad') + '"><b style="font-size:18px">' + av + '개</b> 대여 가능 <span class="muted small">(전체 ' + it.total + '개 중)</span></div>';
+        const max = Math.min(av, it.maxPer || av); if (p.qty > Math.max(1, max)) p.qty = Math.max(1, max);
+        if (av > 0) {
+          h += '<div class="line mt"><span class="grow">수량' + (it.maxPer ? ' <span class="muted small">(최대 ' + it.maxPer + '개)</span>' : '') + '</span>' + stepper('qty', it.id, p.qty, max, 1) + '</div>';
+          const accs = it.accessories.map(itemById).filter(Boolean);
+          if (accs.length) {
+            h += '<div class="small muted mt">부속 기자재 (선택)</div>';
+            accs.forEach(a => { const aa = c.avail[a.id] || 0; const am = Math.min(aa, a.maxPer || aa); const v = Math.min(p.acc[a.id] || 0, am); p.acc[a.id] = v; h += '<div class="line"><span class="grow">' + esc(a.name) + ' <span class="muted small">가용 ' + aa + '개</span></span>' + stepper('accq', a.id, v, am, 0) + '</div>'; });
+          }
+        }
+      }
+      const ok = !c.rule.errors.length && av > 0;
+      h += '<div class="row mt">' + (t.cart ? '<button class="btn ghost" data-act="pick2cart"' + (ok ? '' : ' disabled') + '>' + esc(L('nav.cart')) + '에 담기</button>' : '') + '<button class="btn pri grow" data-act="pick2apply"' + (ok ? '' : ' disabled') + '>이 ' + (t.mode === 'hours' ? '시간' : '기간') + '으로 신청하기</button></div>';
+      if (!c.applyOpen && c.applyMsg) h += '<div class="help">지금은 신청 시간이 아니에요. ' + esc(c.applyMsg) + '</div>';
+    }
+  } else if (t.mode === 'days') h += '<p class="muted mt">달력에서 대여 시작일과 반납일을 차례로 눌러 주세요. 같은 날을 두 번 누르면 하루 대여입니다.</p>';
+  $('#pick').innerHTML = h;
+  const sh = $('#sh'), eh = $('#eh');
+  if (sh) sh.onchange = () => { p.sh = sh.value; p.chk = null; drawPick(); checkPick(); };
+  if (eh) eh.onchange = () => { p.eh = eh.value; p.chk = null; drawPick(); checkPick(); };
+}
+function linesFromPick() {
+  const p = V.p; const acc = {}; Object.keys(p.acc || {}).forEach(k => { if (p.acc[k] > 0) acc[k] = p.acc[k]; });
+  return [{ id: p.itemId, qty: p.qty || 1, acc: acc }];
+}
+
+/* ═════════ 신청함 ═════════ */
+function viewCart() {
+  const c = cart().filter(x => itemById(x.id));
+  if (!c.length) { setApp('<h1>🧺 ' + esc(L('title.cart')) + '</h1><p class="sub">' + esc(L('sub.cart')) + '</p><div class="card empty">' + esc(L('nav.cart')) + '이 비어 있습니다.<div class="mt"><button class="btn pri" data-act="home">둘러보러 가기</button></div></div>'); return; }
+  const t = typeById(itemById(c[0].id).typeId);
+  setApp('<h1>🧺 ' + esc(L('title.cart')) + '</h1><p class="sub">담은 ' + c.length + '개 품목을 한 번에 신청합니다. 기간은 다음 화면에서 정해요.</p><div class="card">' +
+    c.map(x => { const it = itemById(x.id); return '<div class="line"><div class="ico" style="width:34px;height:34px;font-size:16px">' + esc(t.icon) + '</div><div class="grow"><b>' + esc(it.name) + '</b><div class="muted small">' + esc(it.category) + (it.maxPer ? ' · 1인 최대 ' + it.maxPer + '개' : '') + '</div></div><button class="btn sm bad" data-act="cartdel" data-id="' + esc(it.id) + '">빼기</button></div>'; }).join('') +
+    '</div><div class="row mt"><button class="btn ghost" data-act="type" data-id="' + esc(t.id) + '">더 담기</button><button class="btn pri grow" data-act="cart2apply">신청서 작성 (' + c.length + '개)</button></div>');
+}
+
+/* ═════════ 신청서 ═════════ */
+function viewApply(p) {
+  const t = typeById(p.typeId); if (!t) { go('list'); return; }
+  p.lines = (p.lines || []).filter(l => itemById(l.id) && itemById(l.id).allowed);
+  if (!p.lines.length) { go('list', { typeId: t.id }); return; }
+  const sd = p.start ? p.start.slice(0, 10) : '', st = p.start ? p.start.slice(11, 16) : t.defaultStart;
+  const ed = p.end ? p.end.slice(0, 10) : '', et = p.end ? p.end.slice(11, 16) : t.defaultEnd;
+  const flds = (B.fields || []).filter(f => f.typeId === t.id);
+  setApp('<h1>📝 ' + esc(t.name) + ' 신청서</h1><p class="sub">* 표시는 필수 항목입니다.</p>' + typeNotice(t) +
+    '<form id="af" novalidate><div class="two mt"><div class="stack">' +
+    '<div class="card"><h3>신청 품목</h3><div id="lines"></div></div>' +
+    '<div class="card"><h3>' + (t.mode === 'hours' ? '사용 날짜·시간' : '대여 기간') + '</h3>' +
+    (t.mode === 'hours'
+      ? '<label class="f"><span>날짜 <b class="req">*</b></span><input type="date" id="sd" min="' + esc(t.earliest) + '" value="' + esc(sd) + '"></label><div class="row"><label class="f grow"><span>시작</span><select id="st">' + timeOpts(st) + '</select></label><label class="f grow"><span>종료</span><select id="et">' + timeOpts(et) + '</select></label></div>'
+      : '<div class="row"><label class="f grow"><span>대여 시작 <b class="req">*</b></span><input type="date" id="sd" min="' + esc(t.earliest) + '" value="' + esc(sd) + '"></label><label class="f" style="width:110px"><span>시각</span><select id="st">' + timeOpts(st) + '</select></label></div>' +
+        '<div class="row"><label class="f grow"><span>반납 예정 <b class="req">*</b></span><input type="date" id="ed" min="' + esc(t.earliest) + '" value="' + esc(ed) + '"></label><label class="f" style="width:110px"><span>시각</span><select id="et">' + timeOpts(et) + '</select></label></div>') +
+    '<div class="help">가장 빠른 시작일: ' + fmtK(t.earliest) + '</div><div id="chk"></div></div>' +
+    '</div><div class="stack">' +
+    '<div class="card"><h3>신청자</h3><div class="kv" style="margin-top:0"><span>이름</span><span>' + esc(ME.name) + '</span><span>학번</span><span>' + esc(ME.studentId) + '</span><span>이메일</span><span>' + esc(ME.email) + '</span></div>' +
+    '<label class="f"><span>' + esc(L('field.phone')) + ' <b class="req">*</b></span><input id="ph" type="tel" inputmode="tel" value="' + esc(ME.phone || '') + '"></label></div>' +
+    '<div class="card"><h3>사용 정보</h3>' +
+    '<label class="f" style="margin-top:0"><span>' + esc(L('field.purpose')) + ' <b class="req">*</b></span><textarea id="pu" rows="3" placeholder="예) 과제 촬영, 팀 프로젝트 등"></textarea></label>' +
+    flds.map(fieldInput).join('') +
+    '<button class="btn pri block mt" id="sub" type="submit">' + esc(L('btn.submit')) + '</button><div id="subMsg"></div></div>' +
+    '</div></div></form>');
+  drawLines(); applyCheck();
+  ['sd', 'st', 'ed', 'et'].forEach(id => { const el = $('#' + id); if (el) el.onchange = () => { if (id === 'sd' && t.mode === 'days' && $('#ed') && (!$('#ed').value || $('#ed').value < el.value)) $('#ed').value = el.value; applyCheck(); }; });
+  $('#af').onsubmit = e => { e.preventDefault(); submitApply(); };
+}
+function fieldInput(f) {
+  const id = 'x_' + f.id; let inp;
+  if (f.kind === 'textarea') inp = '<textarea id="' + id + '" rows="2"></textarea>';
+  else if (f.kind === 'select') inp = '<select id="' + id + '"><option value="">선택해 주세요</option>' + f.options.map(o => '<option>' + esc(o) + '</option>').join('') + '</select>';
+  else if (f.kind === 'checkbox') return '<label class="check"><input type="checkbox" id="' + id + '"><span>' + esc(f.label) + (f.required ? ' <b class="req">*</b>' : '') + (f.help ? '<div class="help">' + esc(f.help) + '</div>' : '') + '</span></label>';
+  else inp = '<input id="' + id + '" type="' + ({ number: 'number', date: 'date', tel: 'tel', email: 'email' }[f.kind] || 'text') + '">';
+  return '<label class="f"><span>' + esc(f.label) + (f.required ? ' <b class="req">*</b>' : '') + '</span>' + inp + (f.help ? '<div class="help">' + esc(f.help) + '</div>' : '') + '</label>';
+}
+function drawLines() {
+  const p = V.p, c = p.chk; const box = $('#lines'); if (!box) return;
+  box.innerHTML = p.lines.map(l => {
+    const it = itemById(l.id); const av = c && c.avail ? c.avail[it.id] : null;
+    const max = Math.max(1, Math.min(it.maxPer || 99, av == null ? 99 : Math.max(av, 1)));
+    let h = '<div class="line"><div class="grow"><b>' + esc(it.name) + '</b>' + (av != null ? ' <span class="small ' + (av >= l.qty ? 'muted' : 'v r') + '">가용 ' + av + '개</span>' : '') + (it.maxPer ? '<div class="muted small">1인 최대 ' + it.maxPer + '개</div>' : '') + '</div>' +
+      stepper('lqty', it.id, l.qty, max, 1) + (p.lines.length > 1 ? ' <button type="button" class="btn sm ghost" data-act="ldel" data-id="' + esc(it.id) + '" aria-label="빼기">✕</button>' : '') + '</div>';
+    const accs = it.accessories.map(itemById).filter(Boolean);
+    if (accs.length) h += '<div class="acc"><div class="muted small">부속 기자재 (선택)</div>' + accs.map(a => { const aa = c && c.avail ? c.avail[a.id] : null; const v = (l.acc || {})[a.id] || 0; const am = Math.min(a.maxPer || 99, aa == null ? 99 : aa); return '<div class="line"><span class="grow small">' + esc(a.name) + (aa != null ? ' <span class="muted">가용 ' + aa + '</span>' : '') + '</span>' + stepper('lacc', it.id + '|' + a.id, v, Math.max(v, am), 0) + '</div>'; }).join('') + '</div>';
+    return h;
+  }).join('');
+}
+function applyRange() {
+  const t = typeById(V.p.typeId);
+  const sd = $('#sd') && $('#sd').value, st = $('#st') && $('#st').value, et = $('#et') && $('#et').value;
+  const ed = t.mode === 'hours' ? sd : ($('#ed') && $('#ed').value);
+  if (!sd || !ed) return null;
+  return { start: sd + 'T' + st, end: ed + 'T' + et };
+}
+const applyCheck = debounce(async () => {
+  const p = V.p; if (V.view !== 'apply') return;
+  const r = applyRange(); const box = $('#chk');
+  if (!r) { box.innerHTML = '<div class="help">날짜를 고르면 재고와 규칙을 확인합니다.</div>'; p.chk = null; drawLines(); return; }
+  box.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>확인 중…</div>';
+  const ids = []; p.lines.forEach(l => { ids.push(l.id); itemById(l.id).accessories.forEach(a => ids.push(a)); });
+  try {
+    const c = await uapi('api_check', { typeId: p.typeId, start: r.start, end: r.end, itemIds: ids });
+    if (V.p !== p) return;
+    p.chk = c; drawLines(); drawChk();
+  } catch (e) { box.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+}, 350);
+function lineShortage() {
+  const p = V.p, c = p.chk; if (!c) return [];
+  const need = {}; p.lines.forEach(l => { need[l.id] = (need[l.id] || 0) + l.qty; Object.keys(l.acc || {}).forEach(a => { need[a] = (need[a] || 0) + (l.acc[a] || 0); }); });
+  return Object.keys(need).filter(id => need[id] > (c.avail[id] || 0)).map(id => (itemById(id) || {}).name + ' (필요 ' + need[id] + ' / 가용 ' + (c.avail[id] || 0) + ')');
+}
+function drawChk() {
+  const p = V.p, t = typeById(p.typeId), c = p.chk; if (!c || !$('#chk')) return;
+  let h = '';
+  c.rule.errors.forEach(x => { h += '<div class="alert bad">' + esc(x) + '</div>'; });
+  const short = lineShortage();
+  if (short.length) h += '<div class="alert bad">선택한 기간에 수량이 부족합니다: ' + esc(short.join(', ')) + '</div>';
+  if (c.rule.warnings.length) {
+    h += '<div class="alert warn">⚠️ ' + esc(c.rule.warnings.join('\n')) + (c.rule.needApproval ? '\n(기준 초과 대여는 사전 승인 후 신청할 수 있으며, 담당 조교에게 공유해야 합니다.)' : '') + '</div>';
+    if (c.rule.needApproval) h += '<label class="check"><input type="checkbox" id="appr"' + (p.appr ? ' checked' : '') + '><span>' + esc(t.approvalLabel || '사전 승인을 받았습니다.') + ' <b class="req">*</b></span></label>';
+  }
+  if (!c.rule.errors.length && !short.length) h += '<div class="alert ok">✅ 신청 가능합니다' + (c.rule.bizDays && t.mode === 'days' ? ' · 평일 기준 ' + c.rule.bizDays + '일' : '') + '</div>';
+  if (!c.applyOpen && c.applyMsg) h += '<div class="alert bad">⏰ ' + esc(c.applyMsg) + '</div>';
+  $('#chk').innerHTML = h;
+  const ap = $('#appr'); if (ap) ap.onchange = () => { p.appr = ap.checked; };
+}
+async function submitApply() {
+  const p = V.p, t = typeById(p.typeId);
+  const r = applyRange();
+  const val = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+  const extra = {}; (B.fields || []).filter(f => f.typeId === t.id).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
+  const payload = { typeId: t.id, items: p.lines.map(l => ({ id: l.id, qty: l.qty, acc: Object.keys(l.acc || {}).filter(a => l.acc[a] > 0).map(a => ({ id: a, qty: l.acc[a] })) })),
+    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: !!($('#appr') && $('#appr').checked), extra: extra };
+  const miss = [];
+  if (!r) miss.push(t.mode === 'hours' ? '사용 날짜' : '대여 기간');
+  if (!payload.phone) miss.push(L('field.phone')); if (!payload.purpose) miss.push(L('field.purpose'));
+  (B.fields || []).filter(f => f.typeId === t.id && f.required).forEach(f => { if (!extra[f.id]) miss.push(f.label); });
+  if (miss.length) { $('#subMsg').innerHTML = '<div class="alert bad">입력이 필요해요: ' + esc(miss.join(', ')) + '</div>'; return; }
+  const b = $('#sub'); b.disabled = true; b.innerHTML = '<span class="spin"></span> 신청 중…'; $('#subMsg').innerHTML = '';
+  try {
+    const res = await uapi('api_submit', payload);
+    if (p.fromCart) setCart(cart().filter(x => !p.lines.some(l => l.id === x.id)));
+    ME.phone = payload.phone;
+    const seen = store.get('seen', {}); seen[res.id] = '대기:1'; store.set('seen', seen);
+    go('done', res); refreshMy(true);
+  } catch (e) {
+    b.disabled = false; b.textContent = L('btn.submit');
+    $('#subMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>';
+  }
+}
+
+/* ═════════ 신청 완료 ═════════ */
+function viewDone(r) {
+  setApp('<div class="card center mt2" style="max-width:560px;margin-left:auto;margin-right:auto"><div style="font-size:46px">✅</div><h1 style="margin-top:4px">' + esc(L('done.title')) + '</h1>' +
+    '<div class="muted">신청번호</div><div class="big">' + esc(r.id) + '</div>' +
+    '<div class="kv" style="text-align:left;margin-top:18px"><span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>상태</span><span><span class="pill warn">' + esc(stName('대기')) + '</span></span></div>' +
+    '<div id="pushCard"></div>' +
+    '<div class="row mt" style="justify-content:center"><button class="btn ghost" data-act="home">계속 둘러보기</button><button class="btn pri" data-act="nav" data-view="my">' + esc(L('nav.my')) + ' 보기</button></div></div>');
+  drawPushCard($('#pushCard'), r.pushDevices > 0);
+}
+// 알림 켜기 안내 카드 (완료 화면·내 정보에서 사용)
+async function drawPushCard(box, known) {
+  if (!box) return;
+  const S = B.settings || {};
+  if (!S.pushEnabled || !B.vapidKey) { box.innerHTML = '<div class="alert info" style="text-align:left">🔔 승인·반려 결과는 ' + esc(ME.email) + ' 로 메일이 갑니다. [' + esc(L('nav.my')) + ']에서도 볼 수 있어요.</div>'; return; }
+  if (!PUSH.supported()) {
+    box.innerHTML = '<div class="alert info" style="text-align:left">🔔 ' + (IS_IOS && !STANDALONE ? '아이폰은 앱을 <b>홈 화면에 설치</b>해서 열어야 알림을 켤 수 있어요. 지금은 ' : '이 브라우저는 앱 알림을 지원하지 않아 ') + '결과를 ' + esc(ME.email) + ' 메일로 보내 드려요.</div>';
+    return;
+  }
+  const on = await PUSH.isOn();
+  if (on || known) { box.innerHTML = '<div class="alert ok" style="text-align:left">📲 이 기기에 앱 알림이 켜져 있어요. 승인되면 바로 알려 드려요.' + (S.emailFallbackOnly ? ' (메일은 생략)' : '') + '</div>'; return; }
+  box.innerHTML = '<div class="card mt pushcta" style="text-align:left;border-color:var(--acc)"><b>📲 승인 알림을 앱으로 받으세요</b><p class="small muted" style="margin:6px 0 10px">알림을 켜면 앱을 닫아 둬도 승인·반려·반납 소식이 바로 옵니다. 켜지 않으면 메일로 보내 드려요.</p><button class="btn pri block" data-act="pushon">알림 켜기</button></div>';
+}
+
+/* ═════════ 앱 푸시 ═════════ */
+const PUSH = {
+  supported() { if (window.__RENTAL_DEMO) return true; return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !(IS_IOS && !STANDALONE); },
+  async reg() { return navigator.serviceWorker.ready; },
+  async current() { if (!this.supported()) return null; try { const r = await this.reg(); return await r.pushManager.getSubscription(); } catch (e) { return null; } },
+  async isOn() { if (window.__RENTAL_DEMO) return !!store.get('demoPush.' + MODE, false); return !!(await this.current()) && Notification.permission === 'granted'; },
+  async enable(kind) {
+    const key = MODE === 'admin' ? (ADM.cfg && ADM.cfg.push && ADM.cfg.push.key) : B.vapidKey;
+    if (!key) throw new Error('관리자가 앱 알림을 꺼 두었습니다.');
+    if (window.__RENTAL_DEMO) { store.set('demoPush.' + MODE, true); return (kind === 'admin' ? aapi : uapi)(kind === 'admin' ? 'api_adminPushSubscribe' : 'api_pushSubscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/demo-' + kind }, deviceName()); }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('알림 권한이 허용되지 않았습니다. 휴대폰 설정에서 이 앱의 알림을 허용해 주세요.');
+    const reg = await this.reg();
+    let sub = await reg.pushManager.getSubscription();
+    try { if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) }); }
+    catch (e) { if (sub) await sub.unsubscribe(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(key) }); }
+    return kind === 'admin' ? aapi('api_adminPushSubscribe', sub.toJSON(), deviceName()) : uapi('api_pushSubscribe', sub.toJSON(), deviceName());
+  },
+  async disable(kind) {
+    if (window.__RENTAL_DEMO) { store.set('demoPush.' + MODE, false); return (kind === 'admin' ? aapi : uapi)('api_pushUnsubscribe', 'https://fcm.googleapis.com/fcm/send/demo-' + kind); }
+    const sub = await this.current(); if (!sub) return;
+    const ep = sub.endpoint; try { await sub.unsubscribe(); } catch (e) { }
+    return (kind === 'admin' ? aapi : uapi)('api_pushUnsubscribe', ep);
+  },
+};
+
+/* ═════════ 내 신청 ═════════ */
+async function refreshMy(silent) {
+  if (!B || !ME || MY.busy) return;
+  MY.busy = true;
+  try {
+    const r = await uapi('api_my');
+    const seen = store.get('seen', {});
+    const changed = [];
+    r.list.forEach(x => {
+      if (seen[x.id] === undefined) seen[x.id] = sig(x);
+      else if (seen[x.id] !== sig(x) && MY.loaded) { const prev = MY.list.find(o => o.id === x.id); if (prev && sig(prev) !== sig(x)) changed.push(x); }
+    });
+    store.set('seen', seen);
+    MY.list = r.list; MY.loaded = true;
+    changed.forEach(x => { const n = (x.notices || [])[0]; toast('🔔 ' + x.id + ' · ' + (n ? n.title.replace(/^\S+\s/, '') : stName(x.status)), x.status === '승인' ? 'ok' : (x.status === '거절' ? 'bad' : ''), 7000); });
+    renderNav();
+    if (V.view === 'my') drawMy();
+  } catch (e) { if (!silent) toast(errMsg(e), 'bad'); }
+  MY.busy = false;
+}
+function viewMy() {
+  setApp('<h1>🔔 ' + esc(L('title.my')) + '</h1><p class="sub">' + esc(L('sub.my')) + '</p><div id="myList"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
+  if (MY.loaded) drawMy();
+  refreshMy();
+}
+function drawMy() {
+  const box = $('#myList'); if (!box) return;
+  const seen = store.get('seen', {});
+  if (!MY.list.length) { box.innerHTML = '<div class="card empty">아직 신청 내역이 없습니다.<div class="mt"><button class="btn pri" data-act="home">대여 신청하러 가기</button></div></div>'; return; }
+  box.innerHTML = MY.list.map(r => {
+    const isNew = seen[r.id] !== undefined && seen[r.id] !== sig(r);
+    const last = (r.notices || [])[0];
+    return '<div class="card myreq' + (isNew ? ' new' : '') + '"><div class="reqh"><div class="ico" style="width:36px;height:36px;font-size:17px">' + esc(r.icon) + '</div><div class="grow"><b>' + esc(r.id) + '</b> ' + (isNew ? '<span class="pill bad">NEW</span>' : '') + '<div class="muted small">' + esc(r.typeName) + ' · 신청 ' + esc(r.createdAt) + '</div></div><span class="pill ' + (ST_CLS[r.status] || 'mute') + '">' + esc(stName(r.status)) + '</span></div>' +
+      (last ? '<div class="alert ' + (r.status === '승인' ? 'ok' : r.status === '거절' ? 'bad' : 'info') + '"><b>' + esc(last.title) + '</b>' + (last.body ? '\n' + esc(last.body) : '') + '<div class="small muted">' + esc(last.at) + '</div></div>' : '') +
+      (r.overdue ? '<div class="alert bad">⚠️ 반납 기한이 지났습니다. 빠르게 반납해 주세요.</div>' : '') +
+      '<div class="kv"><span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>목적</span><span>' + esc(r.purpose) + '</span>' + (r.note ? '<span>' + (r.status === '거절' ? '사유' : '메모') + '</span><span>' + esc(r.note) + '</span>' : '') + '</div>' +
+      ((r.notices || []).length > 1 ? '<details class="mt"><summary class="small muted" style="cursor:pointer">알림 기록 ' + r.notices.length + '건</summary><ul class="tl">' + r.notices.map(n => '<li><b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') + '<div class="at">' + esc(n.at) + '</div></li>').join('') + '</ul></details>' : '') +
+      (r.canCancel ? '<div class="row mt"><button class="btn sm bad" data-act="cancelreq" data-id="' + esc(r.id) + '">신청 취소</button></div>' : '') + '</div>';
+  }).join('');
+  MY.list.forEach(r => { seen[r.id] = sig(r); }); store.set('seen', seen); renderNav();
+}
+
+/* ═════════ 내 정보 ═════════ */
+function viewAccount() {
+  setApp('<h1>👤 ' + esc(L('title.account')) + '</h1><div class="two mt"><div class="stack">' +
+    '<div class="card"><h3>계정</h3><div class="kv" style="margin-top:0"><span>이름</span><span>' + esc(ME.name) + '</span><span>학번</span><span>' + esc(ME.studentId) + '</span><span>권한</span><span><span class="groupchips">' + (ME.groups.length ? ME.groups.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted">없음</span>') + '</span></span></div>' +
+    '<label class="f"><span>이메일 (로그인 아이디)</span><input id="acEm" type="email" value="' + esc(ME.email) + '"></label>' +
+    '<label class="f"><span>' + esc(L('field.phone')) + '</span><input id="acPh" type="tel" value="' + esc(ME.phone) + '"></label>' +
+    '<button class="btn block mt" data-act="saveme">저장</button></div>' +
+    '<div class="card"><h3>비밀번호 변경</h3><label class="f" style="margin-top:0"><span>현재 비밀번호</span><input type="password" id="acOld" autocomplete="current-password"></label><label class="f"><span>새 비밀번호 (6자 이상)</span><input type="password" id="acNew" autocomplete="new-password"></label><button class="btn block mt" data-act="mypw">변경</button></div>' +
+    '</div><div class="stack">' +
+    '<div class="card"><h3>🔔 알림</h3><div id="pushCard"></div><div id="pushOff"></div></div>' +
+    '<div class="card"><h3>📱 앱</h3><p class="small muted" style="margin-top:0">' + (STANDALONE ? '설치된 앱으로 사용 중입니다.' : '브라우저로 사용 중입니다. 설치하면 아이콘으로 바로 열고 알림도 받을 수 있어요.') + '</p>' + (STANDALONE ? '' : '<button class="btn block" data-act="nav" data-view="install">앱 설치 안내</button>') + '</div>' +
+    '<button class="btn bad block" data-act="logout">로그아웃</button>' +
+    '</div></div>');
+  drawPushCard($('#pushCard')).then(async () => {
+    if (await PUSH.isOn()) $('#pushOff').innerHTML = '<button class="btn sm ghost mt" data-act="pushoff">이 기기 알림 끄기</button>';
+  });
+}
+
+/* ═════════ 전체 대여 현황 ═════════ */
+function viewBoard(p) {
+  if (!p.ym) p.ym = B.today.slice(0, 7);
+  setApp('<h1>📅 ' + esc(L('title.board')) + '</h1><p class="sub">' + esc(L('sub.board')) + '</p>' +
+    '<div class="chips">' + [['', '전체 보기']].concat(B.types.map(t => [t.id, t.icon + ' ' + t.name])).map(x => '<button class="chip' + ((p.typeId || '') === x[0] ? ' on' : '') + '" data-act="btype" data-id="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>' +
+    '<div class="two"><div class="card" id="bcal"><div class="loading"><div class="spin"></div></div></div><div class="card" id="bday"></div></div>');
+  loadBoard();
+}
+async function loadBoard() {
+  const p = V.p;
+  try { const r = await uapi('api_board', p.ym, p.typeId || ''); if (V.p !== p) return; p.events = r.events; drawBoard(); }
+  catch (e) { if ($('#bcal')) $('#bcal').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+}
+function drawBoard() {
+  const p = V.p, ev = p.events || [];
+  const on = k => ev.filter(e => e.startKey <= k && k <= e.endKey);
+  const cell = (k, d) => { const n = on(k).length; return '<button class="d' + (k === B.today ? ' today' : '') + (p.day === k ? ' sel' : '') + '" data-act="bday" data-k="' + k + '"><span class="n ' + dayNumCls(k) + '">' + d + '</span>' + (n ? '<span class="v y">' + n + '건</span>' : '') + '</button>'; };
+  $('#bcal').innerHTML = '<div class="calhead"><b>' + p.ym.replace('-', '년 ') + '월</b><div class="row"><span class="muted small">이번 달 ' + ev.length + '건</span><button class="btn sm ghost" data-act="bym" data-n="-1" aria-label="이전 달">‹</button><button class="btn sm ghost" data-act="bym" data-n="0">오늘</button><button class="btn sm ghost" data-act="bym" data-n="1" aria-label="다음 달">›</button></div></div>' + calGrid(p.ym, cell);
+  const k = p.day || (p.ym === B.today.slice(0, 7) ? B.today : null);
+  const list = k ? on(k) : [];
+  $('#bday').innerHTML = k ? '<h3>' + fmtK(k) + ((B.holidays || {})[k] ? ' · ' + esc(B.holidays[k]) : '') + '</h3>' + (list.length ? list.map(e => '<div class="line"><div class="ico" style="width:32px;height:32px;font-size:15px">' + esc(e.icon) + '</div><div class="grow"><b>' + esc(e.summary) + '</b><div class="muted small">' + esc(e.who) + ' · ' + esc(e.period) + '</div></div>' + (e.status === '반납완료' ? '<span class="pill info">반납</span>' : '') + '</div>').join('') : '<div class="muted">승인된 대여가 없습니다.</div>') : '<div class="muted">날짜를 눌러 상세 일정을 확인하세요.</div>';
+}
+
+/* ═════════ 이용 안내 ═════════ */
+function mdLite(s) {
+  let h = '', inList = false;
+  String(s || '').split('\n').forEach(line => {
+    const l = line.trim();
+    if (/^-\s+/.test(l)) { if (!inList) { h += '<ul>'; inList = true; } h += '<li>' + esc(l.replace(/^-\s+/, '')) + '</li>'; return; }
+    if (inList) { h += '</ul>'; inList = false; }
+    if (/^#\s+/.test(l)) h += '<h3>' + esc(l.replace(/^#+\s+/, '')) + '</h3>'; else if (l) h += '<p>' + esc(l) + '</p>';
+  });
+  return h + (inList ? '</ul>' : '');
+}
+function ruleSummary(t) {
+  const r = [];
+  if (t.applyMsg) r.push(t.applyMsg);
+  if (t.leadDays > 0) r.push('평일 기준 최소 ' + t.leadDays + '일 전까지 신청');
+  if (t.noWeekendStart) r.push('시작일은 주말·공휴일 불가');
+  if (t.weekendRule) r.push('주말을 끼면 "금요일 반출 · 월요일 반납"');
+  if (t.maxDays > 0) r.push('최대 대여 평일 ' + t.maxDays + '일 (초과 시 사전 승인 필요)');
+  if (t.cart) r.push('여러 품목을 ' + L('nav.cart') + '에 담아 한 번에 신청 가능');
+  if (t.mode === 'hours') r.push('하루 안의 시간 단위 예약, 같은 시간대 중복 불가');
+  return r;
+}
+function viewGuide() {
+  const S = B.settings;
+  setApp('<h1>📖 ' + esc(L('title.guide')) + '</h1><p class="sub">' + esc(S.orgName) + '</p><div class="two"><div class="card guide">' + (mdLite(S.guideText) || '<p class="muted">안내 문구가 없습니다.</p>') + '</div><div class="stack">' +
+    B.types.map(t => '<div class="card"><h3>' + esc(t.icon) + ' ' + esc(t.name) + ' 규칙</h3><ul class="guide" style="padding-left:18px;margin:0">' + ruleSummary(t).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></div>').join('') +
+    (S.regulationUrl ? '<a class="btn pri block" href="' + esc(S.regulationUrl) + '" target="_blank" rel="noopener">📄 대여 규정 전문 보기</a>' : '') +
+    '</div></div>');
+}
+
+/* ═════════════════════ 관리자 앱 ═════════════════════ */
+function viewAdminLogin() {
+  setApp('<div class="authbox">' + authHead('관리자 로그인', '대여 관리 앱 · 한 번 로그인하면 이 기기에서 계속 유지됩니다.') + '<div class="card">' +
+    '<label class="f" style="margin-top:0"><span>관리자 이메일</span><input id="aEm" type="email" autocomplete="username" value="' + esc(store.get('lastAdmin', '')) + '"></label>' +
+    '<label class="f"><span>비밀번호</span><input id="aPw" type="password" autocomplete="current-password"></label>' +
+    '<button class="btn pri block mt" data-act="admlogin">로그인</button><div id="aMsg"></div>' +
+    '<p class="help">비밀번호를 잊었다면 구글 스프레드시트 상단 메뉴 [대여앱 → 관리자 비밀번호 재설정]을 쓰세요.</p></div></div>');
+  $('#aPw').onkeydown = e => { if (e.key === 'Enter') ACT.admlogin(); };
+}
+async function loadCfg() {
+  ADM.cfg = await aapi('api_adminConfig', appBase());
+  const c = ADM.cfg;
+  B = { today: c.today, holidays: c.holidays, types: c.types, items: c.items, settings: { appName: c.appName, accentColor: c.accentColor, orgName: (c.settings.find(s => s.key === 'orgName') || {}).value }, labels: c.labelMap };
+  LB = c.labelMap; applyTheme();
+}
+const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['items', '📦 품목'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
+async function viewAdmin() {
+  if (!ADM.token) { viewAdminLogin(); return; }
+  V.view = 'admin';
+  setApp('<div class="row wrapf mt2"><h1 class="grow" style="margin:0">⚙️ 대여 관리</h1><span class="muted small">' + esc(ADM.me ? ADM.me.name + ' · ' + ADM.me.role : '') + '</span><button class="btn sm ghost" data-act="admlogout">로그아웃</button></div>' +
+    '<div class="tabs">' + ADMIN_TABS.map(t => '<button class="' + (ADM.tab === t[0] ? 'on' : '') + '" data-act="atab" data-tab="' + t[0] + '">' + t[1] + (t[0] === 'req' && ADM.pending ? ' <span class="dot">' + ADM.pending + '</span>' : '') + '</button>').join('') + '</div><div id="adm"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
+  try {
+    if (!ADM.cfg || ADM.tab !== 'req') await loadCfg();
+    ({ req: admReq, users: admUsers, items: admItems, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
+  } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); }
+}
+function admBox(h) { const el = $('#adm'); if (el) el.innerHTML = h; }
+const allTypes = () => (ADM.cfg ? ADM.cfg.types : []);
+const isSuper = () => !!(ADM.me && ADM.me.role === '최고관리자');
+
+// ── 신청 관리 ──
+async function admReq() {
+  const f = ADM.f;
+  admBox('<div class="chips">' + [['', '전체 유형']].concat(allTypes().map(t => [t.id, t.icon + ' ' + t.name])).map(x => '<button class="chip' + (f.typeId === x[0] ? ' on' : '') + '" data-act="aftype" data-id="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>' +
+    '<div class="chips" id="stChips"></div><div class="chips" id="catChips"></div>' +
+    '<div class="row" style="margin-bottom:12px"><input id="aq" placeholder="🔍 신청번호·이름·학번·품목 검색" value="' + esc(f.q) + '"><button class="btn ghost" data-act="areload">새로고침</button></div>' +
+    '<div id="bulk"></div><div id="alist"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
+  $('#aq').oninput = debounce(() => { f.q = $('#aq').value; loadAdmReq(); }, 400);
+  loadAdmReq();
+}
+async function loadAdmReq() {
+  const f = ADM.f;
+  try {
+    const r = await aapi('api_adminRequests', { typeId: f.typeId, status: f.status, category: f.category, q: f.q });
+    if (!$('#stChips')) return;
+    ADM.data = r; ADM.sel = new Set(); ADM.pending = r.counts['대기'];
+    const stl = ['대기', '승인', '연체', '거절', '반납완료', '취소', '전체'];
+    $('#stChips').innerHTML = stl.map(s => '<button class="chip' + (f.status === s ? ' on' : '') + '" data-act="afst" data-s="' + s + '">' + (s === '연체' ? '⚠️ ' : '') + esc(s === '연체' || s === '전체' ? s : stName(s)) + '<span class="dot">' + (r.counts[s] || 0) + '</span></button>').join('');
+    const cats = f.typeId ? Array.from(new Set(ADM.cfg.items.filter(i => i.typeId === f.typeId && !i.accOnly).map(i => i.category).filter(Boolean))) : [];
+    $('#catChips').innerHTML = cats.length > 1 ? [''].concat(cats).map(c => '<button class="chip' + (f.category === c ? ' on' : '') + '" data-act="afcat" data-c="' + esc(c) + '">' + esc(c || '전체 분류') + '</button>').join('') : '';
+    drawAdmList();
+  } catch (e) { if ($('#alist')) $('#alist').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+}
+function drawAdmList() {
+  const r = ADM.data; if (!r || !$('#alist')) return;
+  const sel = ADM.sel;
+  $('#bulk').innerHTML = sel.size ? '<div class="bulk row wrapf"><b class="grow">' + sel.size + '건 선택</b><button class="btn sm ok" data-act="bulk" data-s="승인">일괄 승인</button><button class="btn sm bad" data-act="bulk" data-s="거절">일괄 거절</button><button class="btn sm ghost" data-act="bulk" data-s="반납완료">반납 완료</button><button class="btn sm ghost" data-act="selnone">선택 해제</button></div>' : '';
+  if (!r.list.length) { $('#alist').innerHTML = '<div class="card empty">해당하는 신청이 없습니다.</div>'; return; }
+  $('#alist').innerHTML = '<div class="row small muted" style="margin-bottom:8px"><label class="check" style="margin:0"><input type="checkbox" data-act="selall"' + (sel.size === r.list.length ? ' checked' : '') + '><span>전체 선택</span></label><span class="grow"></span>' + r.total + '건' + (r.total > r.list.length ? ' (최근 ' + r.list.length + '건 표시)' : '') + '</div>' +
+    r.list.map(x => {
+      const acts = [];
+      if (x.status === '대기') acts.push('<button class="btn sm ok" data-act="ast" data-id="' + esc(x.id) + '" data-s="승인">승인</button>', '<button class="btn sm bad" data-act="ast" data-id="' + esc(x.id) + '" data-s="거절">거절</button>');
+      if (x.status === '승인') acts.push('<button class="btn sm pri" data-act="ast" data-id="' + esc(x.id) + '" data-s="반납완료">' + (x.mode === 'hours' ? '사용 완료' : '반납 완료') + '</button>', '<button class="btn sm ghost" data-act="ast" data-id="' + esc(x.id) + '" data-s="대기">승인 취소</button>', '<button class="btn sm bad" data-act="ast" data-id="' + esc(x.id) + '" data-s="취소">신청 취소</button>');
+      if (x.status === '거절' || x.status === '취소' || x.status === '반납완료') acts.push('<button class="btn sm ghost" data-act="ast" data-id="' + esc(x.id) + '" data-s="대기">대기로 되돌리기</button>');
+      acts.push('<button class="btn sm ghost" data-act="anote" data-id="' + esc(x.id) + '">메모</button>');
+      if (isSuper()) acts.push('<button class="btn sm ghost" data-act="adel" data-id="' + esc(x.id) + '">삭제</button>');
+      const ex = Object.keys(x.extra || {}).map(k => '<div><span>' + esc(k) + '</span>' + esc(x.extra[k]) + '</div>').join('');
+      return '<div class="card areq' + (sel.has(x.id) ? ' sel' : '') + '"><div class="row wrapf"><input type="checkbox" data-act="sel" data-id="' + esc(x.id) + '"' + (sel.has(x.id) ? ' checked' : '') + ' aria-label="선택"><b>' + esc(x.id) + '</b><span class="pill ' + (ST_CLS[x.status] || 'mute') + '">' + esc(stName(x.status)) + '</span>' + (x.overdue ? '<span class="pill bad">연체</span>' : '') + (x.approval ? '<span class="pill warn">사전승인 확인</span>' : '') + '<span class="grow"></span><span class="muted small">' + esc(x.icon + ' ' + x.typeName) + ' · ' + esc(x.createdAt) + '</span></div>' +
+        '<div class="agrid"><div><span>신청자</span><b>' + esc(x.name) + '</b> (' + esc(x.studentId) + ')<br>' + esc(x.phone) + (x.email ? ' · ' + esc(x.email) : '') + '</div>' +
+        '<div><span>품목</span>' + esc(x.summary) + '</div><div><span>기간</span>' + esc(x.period) + '</div><div><span>사용 목적</span>' + esc(x.purpose) + '</div>' + ex +
+        (x.note ? '<div><span>메모·사유</span>' + esc(x.note) + '</div>' : '') + (x.handler ? '<div><span>처리</span>' + esc(x.handler) + ' · ' + esc(x.handledAt) + '</div>' : '') + '</div>' +
+        '<div class="row wrapf mt">' + acts.join('') + '</div></div>';
+    }).join('');
+}
+async function setStatusFlow(ids, s) {
+  let note = '';
+  if (s === '승인') { note = await promptBox(ids.length > 1 ? ids.length + '건 승인' : '승인', { label: '신청자에게 보낼 안내 (선택)', placeholder: '예) 12/2(화) 09:00 학과 사무실에서 수령', ok: '승인하기' }); if (note === null) return; }
+  else if (s === '거절') { note = await promptBox(ids.length > 1 ? ids.length + '건 거절' : '거절', { label: '거절 사유', required: true, placeholder: '예) 해당 기간 재고 부족', ok: '거절하기', danger: true }); if (note === null) return; }
+  else if (!(await confirmBox(ids.length + '건을 "' + stName(s) + '" 상태로 바꿀까요?' + (s === '취소' ? '\n신청자에게 취소 알림이 갑니다.' : '')))) return;
+  try {
+    let r = await aapi('api_adminSetStatus', ids, s, note, false);
+    const short = r.fail.filter(x => /강제 승인/.test(x));
+    if (short.length && await confirmBox(short.join('\n') + '\n\n그래도 승인할까요?', { title: '재고 부족', ok: '강제 승인', danger: true })) {
+      const r2 = await aapi('api_adminSetStatus', short.map(x => x.split(':')[0]), s, note, true);
+      r = { ok: r.ok.concat(r2.ok), fail: r.fail.filter(x => !/강제 승인/.test(x)).concat(r2.fail) };
+    }
+    if (r.ok.length) toast(r.ok.length + '건 처리했습니다.' + (s === '승인' || s === '거절' ? ' 신청자에게 알림을 보냈어요.' : ''), 'ok');
+    r.fail.filter(x => !/강제 승인/.test(x)).forEach(x => toast(x, 'bad', 6000));
+    loadAdmReq();
+  } catch (e) { toast(errMsg(e), 'bad'); }
+}
+
+// ── 사용자(학과 명단) ──
+async function admUsers() {
+  admBox('<div class="loading"><div class="spin"></div>명단 불러오는 중…</div>');
+  try { ADM.users = await aapi('api_adminUsers'); } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); return; }
+  drawUsers();
+}
+function drawUsers() {
+  const U2 = ADM.users; if (!U2 || !$('#adm')) return;
+  const f = ADM.uf; const q = f.q.trim().toLowerCase();
+  const list = U2.list.filter(u => (!q || (u.studentId + ' ' + u.name + ' ' + u.email).toLowerCase().indexOf(q) >= 0) &&
+    (!f.group || (f.group === '(없음)' ? !u.groups.length : u.groups.indexOf(f.group) >= 0)) && (!f.joined || (f.joined === 'Y') === u.joined));
+  const joined = U2.list.filter(u => u.joined).length;
+  admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">학과 사용자 명단</b><div class="muted small">등록 ' + U2.list.length + '명 · 가입 ' + joined + '명 · 앱 알림 ' + U2.list.filter(u => u.push).length + '명 — 명단에 있는 학생만 가입할 수 있어요.</div></div>' +
+    '<button class="btn pri" data-act="uimport">📥 명단 가져오기</button><button class="btn" data-act="uedit" data-id="">＋ 한 명 추가</button><button class="btn ghost" data-act="ugroups">권한 그룹 관리</button></div>' +
+    '<div class="row wrapf mt"><input id="uq" placeholder="🔍 학번·이름·이메일" value="' + esc(f.q) + '" style="flex:1;min-width:180px"><div class="segment">' + [['', '전체'], ['Y', '가입'], ['N', '미가입']].map(x => '<button class="' + (f.joined === x[0] ? 'on' : '') + '" data-act="ujoined" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>' +
+    '<div class="chips">' + [['', '모든 권한'], ['(없음)', '권한 없음']].concat(U2.groups.map(g => [g.name, g.name + ' ' + g.users])).map(x => '<button class="chip' + (f.group === x[0] ? ' on' : '') + '" data-act="ugroup" data-g="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>' +
+    '<div id="ubulk"></div><div class="card scroll"><table class="tbl ulist"><tr><th><input type="checkbox" data-act="uselall" aria-label="전체 선택"></th><th>학번</th><th>이름</th><th>권한 그룹</th><th>가입</th><th>최근 접속</th></tr>' +
+    (list.slice(0, 500).map(u => '<tr class="' + (u.active ? '' : 'off') + '"><td><input type="checkbox" data-act="usel" data-id="' + esc(u.studentId) + '"' + (ADM.usel.has(u.studentId) ? ' checked' : '') + ' aria-label="선택"></td><td><a href="#" data-act="uedit" data-id="' + esc(u.studentId) + '">' + esc(u.studentId) + '</a></td><td>' + esc(u.name) + (u.active ? '' : ' <span class="pill mute">중지</span>') + '</td><td><span class="groupchips">' + u.groups.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') + '</span></td><td class="small">' + (u.joined ? '✅ ' + esc(u.email) + (u.push ? ' · 📲' : '') : '<span class="muted">미가입</span>') + '</td><td class="small muted">' + esc(u.lastSeen || '-') + '</td></tr>').join('') || '<tr><td colspan="6" class="muted">해당하는 사용자가 없습니다. [명단 가져오기]로 엑셀·구글시트 명단을 올려 주세요.</td></tr>') +
+    '</table></div>' + (list.length > 500 ? '<p class="help">앞 500명만 보입니다. 검색으로 좁혀 주세요.</p>' : ''));
+  $('#uq').oninput = debounce(() => { f.q = $('#uq').value; drawUsers(); const el = $('#uq'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300);
+  drawUBulk();
+}
+function drawUBulk() {
+  const n = ADM.usel.size; const box = $('#ubulk'); if (!box) return;
+  box.innerHTML = n ? '<div class="bulk row wrapf"><b class="grow">' + n + '명 선택</b><button class="btn sm" data-act="ubulkg" data-m="add">권한 추가</button><button class="btn sm" data-act="ubulkg" data-m="remove">권한 빼기</button><button class="btn sm ghost" data-act="ureset">비밀번호 초기화</button><button class="btn sm bad" data-act="udel">삭제</button><button class="btn sm ghost" data-act="uselnone">선택 해제</button></div>' : '';
+}
+function groupOptions() { return ((ADM.users && ADM.users.groups) || []).map(g => [g.name, g.name]).concat(ADM.cfg ? ADM.cfg.groups.filter(g => !(ADM.users && ADM.users.groups.some(x => x.name === g))).map(g => [g, g]) : []); }
+function editUser(sid) {
+  const u = (ADM.users.list.find(x => x.studentId === sid)) || { active: true, groups: [] };
+  const extra = sid ? '<div class="kv" style="grid-template-columns:90px 1fr"><span>가입</span><span>' + (u.joined ? esc(u.email) + ' · ' + esc(u.joinedAt) : '미가입') + '</span><span>연락처</span><span>' + esc(u.phone || '-') + '</span><span>앱 알림</span><span>' + (u.push ? u.push + '대' : '없음') + '</span></div>' + (u.joined ? '<button class="btn sm ghost mt" id="uReset">비밀번호 초기화 (다시 가입하게 하기)</button>' : '') : '';
+  formModal(sid ? '사용자 수정' : '사용자 추가', [
+    { k: 'studentId', label: '학번', req: true, ro: !!sid }, { k: 'name', label: '이름', req: true },
+    { k: 'groups', label: '권한 그룹', kind: 'multi', options: groupOptions(), empty: '권한 그룹이 없습니다. [권한 그룹 관리]에서 만드세요.', help: '품목마다 필요한 권한이 있으면, 그 권한이 있는 학생만 빌릴 수 있습니다.' },
+    { k: 'active', label: '상태', kind: 'yn', on: '이용 가능 (끄면 로그인·신청이 막힘)', def: true }, { k: 'memo', label: '메모' },
+  ], u, {
+    extra: extra,
+    onOpen: m => { const b = $('#uReset', m.el); if (b) b.onclick = async () => { if (!(await confirmBox(u.name + '의 비밀번호를 초기화할까요?\n학생은 학번·이름으로 다시 가입해 새 비밀번호를 정합니다.'))) return; try { await aapi('api_adminResetUsers', [sid]); toast('초기화했습니다.', 'ok'); admUsers(); } catch (e) { toast(errMsg(e), 'bad'); } }; },
+    onSave: async x => { await aapi('api_adminSaveUser', x); await admUsers(); },
+    onDelete: sid ? async () => { await aapi('api_adminDeleteUsers', [sid]); await admUsers(); } : null,
+    deleteMsg: u.name + '(' + sid + ')을(를) 명단에서 삭제할까요? 로그인과 알림 연결도 함께 지워집니다.',
+  });
+}
+// 명단 가져오기: 엑셀 파일 / 구글 시트 주소 / 붙여넣기 → 미리보기 → 권한 그룹 선택 → 저장
+function parseTableClient(values) {
+  const rows = (values || []).filter(r => r && r.some(c => String(c == null ? '' : c).trim() !== ''));
+  let hi = -1, si = 0, ni = 1;
+  for (let i = 0; i < Math.min(5, rows.length); i++) {
+    const r = rows[i].map(c => String(c == null ? '' : c).replace(/\s/g, ''));
+    const s = r.findIndex(c => /학번|studentid|student|번호/i.test(c)), n = r.findIndex(c => /이름|성명|name/i.test(c));
+    if (s >= 0 && n >= 0) { hi = i; si = s; ni = n; break; }
+  }
+  return rows.slice(hi + 1).map(r => ({ studentId: String(r[si] == null ? '' : r[si]).trim(), name: String(r[ni] == null ? '' : r[ni]).trim() }));
+}
+function loadXlsx() {
+  return new Promise((res, rej) => { if (window.XLSX) return res(window.XLSX); const s = document.createElement('script'); s.src = 'vendor/xlsx.full.min.js'; s.onload = () => res(window.XLSX); s.onerror = () => rej(new Error('엑셀 읽기 도구를 불러오지 못했습니다.')); document.head.appendChild(s); });
+}
+function importModal() {
+  const st = { src: 'file', rows: null, preview: null };
+  const m = modal('<h2>📥 사용자 명단 가져오기</h2><p class="muted small" style="margin-top:0">학번·이름 두 열이 있으면 됩니다. 첫 줄에 "학번", "이름" 머리글이 있으면 자동으로 찾고, 없으면 첫 두 열을 씁니다.</p>' +
+    '<div class="segment" id="imSrc"><button class="on" data-src="file">엑셀 파일</button><button data-src="sheet">구글 시트 주소</button><button data-src="paste">붙여넣기</button></div><div id="imBody" class="mt"></div><div id="imPrev"></div>' +
+    '<div class="acts"><button class="btn ghost" id="imClose">닫기</button><button class="btn pri" id="imGo" disabled>가져오기</button></div>');
+  const body = $('#imBody', m.el), prev = $('#imPrev', m.el), goBtn = $('#imGo', m.el);
+  $('#imClose', m.el).onclick = m.close;
+  const setRows = async rows => {
+    st.rows = rows; prev.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>확인 중…</div>';
+    try {
+      const pv = await aapi('api_adminImportPreview', rows); st.preview = pv;
+      const groups = groupOptions();
+      prev.innerHTML = '<div class="alert ' + (pv.total ? 'ok' : 'bad') + '">읽은 사람 <b>' + pv.total + '명</b> · 새로 추가 ' + pv.fresh + '명 · 이미 있음 ' + pv.existing + '명' + (pv.renamed ? ' (이름 변경 ' + pv.renamed + ')' : '') + (pv.dup ? ' · 중복 ' + pv.dup + '줄' : '') + (pv.invalidCount ? '\n건너뛴 줄 ' + pv.invalidCount + '개: ' + pv.invalid.slice(0, 5).join(', ') : '') + '</div>' +
+        (pv.sample.length ? '<div class="small muted">예: ' + pv.sample.map(x => esc(x.studentId + ' ' + x.name)).join(', ') + '</div>' : '') +
+        '<label class="f"><span>이 명단에 줄 권한 그룹</span><div class="checks" id="imGroups">' + groups.map(g => '<label><input type="checkbox" value="' + esc(g[0]) + '">' + esc(g[1]) + '</label>').join('') + '</div><input id="imNewG" class="mt" placeholder="새 그룹 이름(선택) 예) 촬영심화 2027-1"></label>' +
+        '<label class="f"><span>방식</span><select id="imMode"><option value="add">추가만 — 기존 사람의 권한은 그대로 두고 더하기</option><option value="replace">명단 교체 — 고른 권한을 이 명단에 있는 사람만 갖게 하기</option></select><div class="help">학기마다 이수자 명단을 새로 올릴 때는 "명단 교체"를 쓰세요. 명단에 없는 사람은 그 권한만 빠지고 계정은 남습니다.</div></label>';
+      goBtn.disabled = !pv.total;
+    } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; goBtn.disabled = true; }
+  };
+  const drawSrc = () => {
+    $$('#imSrc button', m.el).forEach(b => b.classList.toggle('on', b.dataset.src === st.src));
+    prev.innerHTML = ''; goBtn.disabled = true;
+    if (st.src === 'file') {
+      body.innerHTML = '<label class="drop" id="imDrop"><input type="file" id="imFile" accept=".xlsx,.xls,.csv" hidden>엑셀(.xlsx, .xls) 또는 CSV 파일을 여기로 끌어 놓거나 눌러서 고르세요.</label>';
+      const drop = $('#imDrop', m.el), inp = $('#imFile', m.el);
+      const read = async file => {
+        try { const X = await loadXlsx(); const wb = X.read(await file.arrayBuffer(), { type: 'array' }); const ws = wb.Sheets[wb.SheetNames[0]];
+          drop.textContent = '📄 ' + file.name; setRows(parseTableClient(X.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' })));
+        } catch (e) { toast('파일을 읽지 못했습니다: ' + errMsg(e), 'bad'); }
+      };
+      inp.onchange = () => { if (inp.files[0]) read(inp.files[0]); };
+      drop.ondragover = e => { e.preventDefault(); drop.classList.add('on'); };
+      drop.ondragleave = () => drop.classList.remove('on');
+      drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
+    } else if (st.src === 'sheet') {
+      body.innerHTML = '<div class="row"><input id="imUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="imLoad">불러오기</button></div><div class="help">Dept_CVP@yeonsung.ac.kr 계정이 볼 수 있는 시트여야 합니다. 특정 탭은 그 탭을 연 상태의 주소를 붙여 넣으세요.</div>';
+      $('#imLoad', m.el).onclick = async () => { const u = $('#imUrl', m.el).value.trim(); if (!u) return; prev.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>시트 읽는 중…</div>'; try { setRows(await aapi('api_adminReadSheet', u)); } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; } };
+    } else {
+      body.innerHTML = '<textarea id="imPaste" rows="7" placeholder="엑셀·구글시트에서 학번·이름 칸을 복사해 붙여 넣으세요.&#10;20231234	홍길동&#10;20231235	김철수"></textarea><button class="btn mt" id="imParse">확인</button>';
+      $('#imParse', m.el).onclick = () => { const txt = $('#imPaste', m.el).value; setRows(parseTableClient(txt.split(/\r?\n/).map(l => l.split(/\t|,/)))); };
+    }
+  };
+  $$('#imSrc button', m.el).forEach(b => { b.onclick = () => { st.src = b.dataset.src; drawSrc(); }; });
+  goBtn.onclick = async () => {
+    const groups = $$('#imGroups input', m.el).filter(x => x.checked).map(x => x.value);
+    const ng = ($('#imNewG', m.el).value || '').trim(); if (ng) groups.push(ng);
+    const mode = $('#imMode', m.el).value;
+    if (mode === 'replace' && !groups.length) { toast('"명단 교체"는 권한 그룹을 하나 이상 골라야 합니다.', 'bad'); return; }
+    goBtn.disabled = true; goBtn.textContent = '가져오는 중…';
+    try { const r = await aapi('api_adminImport', { rows: st.rows, groups: groups, mode: mode }); m.close(); toast('추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.groupRemoved ? ' · 권한 해제 ' + r.groupRemoved + '명' : ''), 'ok', 6000); admUsers(); }
+    catch (e) { toast(errMsg(e), 'bad'); goBtn.disabled = false; goBtn.textContent = '가져오기'; }
+  };
+  drawSrc();
+}
+function groupsModal() {
+  const G = ADM.users.groups;
+  const m = modal('<h2>권한 그룹 관리</h2><p class="muted small" style="margin-top:0">품목의 "필요 권한"과 사용자의 "권한 그룹"이 맞아야 빌릴 수 있습니다. 이름을 바꾸면 사용자와 품목에 모두 반영됩니다.</p>' +
+    '<table class="tbl"><tr><th>그룹</th><th>사용자</th><th>품목</th><th></th></tr>' + G.map((g, i) => '<tr><td><input data-i="' + i + '" class="gname" value="' + esc(g.name) + '"></td><td>' + g.users + '</td><td>' + g.items + '</td><td class="right"><button class="btn sm ghost" data-gsave="' + i + '">이름 저장</button>' + (isSuper() ? ' <button class="btn sm bad" data-gdel="' + i + '">삭제</button>' : '') + '</td></tr>').join('') + '</table>' +
+    '<div class="row mt"><input id="gNew" placeholder="새 그룹 이름 (예: 드론 교육 이수)"><button class="btn pri" id="gAdd">추가</button></div><div class="acts"><button class="btn ghost" id="gClose">닫기</button></div>');
+  $('#gClose', m.el).onclick = () => { m.close(); admUsers(); };
+  $('#gAdd', m.el).onclick = async () => { const n = $('#gNew', m.el).value.trim(); if (!n) return; try { await aapi('api_adminSaveGroup', { name: n }); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } };
+  $$('[data-gsave]', m.el).forEach(b => { b.onclick = async () => { const i = +b.dataset.gsave; const n = $('.gname[data-i="' + i + '"]', m.el).value.trim(); try { await aapi('api_adminSaveGroup', { name: n, oldName: G[i].name }); toast('저장했습니다.', 'ok'); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } }; });
+  $$('[data-gdel]', m.el).forEach(b => { b.onclick = async () => { const g = G[+b.dataset.gdel]; if (!(await confirmBox('"' + g.name + '" 그룹을 지울까요?\n사용자 ' + g.users + '명과 품목 ' + g.items + '개에서 이 권한이 빠집니다. 품목에서 빠지면 누구나 빌릴 수 있게 됩니다.', { danger: true, ok: '삭제' }))) { groupsModal(); return; } try { await aapi('api_adminDeleteGroup', g.name); ADM.users = await aapi('api_adminUsers'); await loadCfg(); groupsModal(); } catch (e) { toast(errMsg(e), 'bad'); } }; });
+}
+
+// ── 품목 ──
+function itemDefs(typeId) {
+  const accs = ADM.cfg.items.filter(i => i.accOnly && i.typeId === typeId);
+  return [
+    { k: 'typeId', label: '대여 유형', kind: 'select', options: allTypes().map(t => [t.id, t.icon + ' ' + t.name]), req: true },
+    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set(ADM.cfg.items.map(i => i.category).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈)' },
+    { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
+    { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
+    { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한 그룹이 없습니다. [사용자 → 권한 그룹 관리]에서 만드세요.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있어요.' },
+    { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 촬영기초 이수 + 촬영심화 수강', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
+    { k: 'accessories', label: '함께 고를 수 있는 부속품', kind: 'multi', options: accs.map(a => [a.id, a.name]), empty: '같은 유형의 "부속 전용" 품목을 먼저 만들면 여기서 고를 수 있어요.' },
+    { k: 'accOnly', label: '부속 전용 품목', kind: 'yn', on: '목록에는 숨기고 본품 신청 때만 선택 (배터리 등)' },
+    { k: 'image', label: '사진 주소(선택)', ph: 'https://…' }, { k: 'enabled', label: '사용', kind: 'yn', on: '신청 화면에 보이기', def: true }, { k: 'order', label: '표시 순서', kind: 'number' },
+  ];
+}
+function admItems() {
+  const tid = ADM.itemType || (allTypes()[0] || {}).id; ADM.itemType = tid;
+  const list = ADM.cfg.items.filter(i => i.typeId === tid);
+  admBox('<div class="row wrapf"><div class="chips grow" style="margin:0">' + allTypes().map(t => '<button class="chip' + (t.id === tid ? ' on' : '') + '" data-act="aitype" data-id="' + esc(t.id) + '">' + esc(t.icon + ' ' + t.name) + '</button>').join('') + '</div><button class="btn pri" data-act="aitem" data-id="">＋ 품목 추가</button></div>' +
+    '<div class="card mt scroll"><table class="tbl"><tr><th>이름</th><th>분류</th><th>수량</th><th>1인 최대</th><th>필요 권한</th><th>상태</th></tr>' +
+    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute">부속</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="6" class="muted">품목이 없습니다.</td></tr>') +
+    '</table></div><p class="help">행을 누르면 수정할 수 있어요. 여러 개를 한꺼번에 고치려면 <a href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 "품목" 시트</a>에서 직접 편집해도 됩니다.</p>');
+}
+function editItem(id) {
+  const it = ADM.cfg.items.find(i => i.id === id) || { typeId: ADM.itemType, enabled: true, total: 1, maxPer: 0, reqTags: [] };
+  const v = Object.assign({}, it, { reqTags: it.reqTags || [], accessories: it.accessories || [], eligText: it.eligText === (it.reqTags || []).join(' + ') ? '' : it.eligText });
+  formModal(id ? '품목 수정' : '새 품목', itemDefs(v.typeId), v, {
+    onSave: async x => { await aapi('api_adminSaveItem', x); await loadCfg(); admItems(); },
+    onDelete: id ? async () => { await aapi('api_adminDeleteItem', id); await loadCfg(); admItems(); } : null,
+  });
+}
+
+// ── 기능 추가(유형·신청서 항목) ──
+const KIND_OPTS = [['text', '한 줄 글'], ['textarea', '여러 줄 글'], ['number', '숫자'], ['select', '선택 목록'], ['checkbox', '체크박스'], ['date', '날짜'], ['tel', '전화번호'], ['email', '이메일']];
+function typeDefs() {
+  return [
+    { k: 'name', label: '유형 이름(메뉴 이름)', req: true, ph: '예) 사물함 대여, 노트북 대여, 스튜디오 예약' }, { k: 'icon', label: '아이콘(이모지)', ph: '📦', help: '메뉴에 표시됩니다.' },
+    { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
+    { k: 'mode', label: '방식', kind: 'select', options: [['days', '기간 대여 — 시작일~반납일 (물품)'], ['hours', '시간 예약 — 하루 중 시간대 (공간)']] },
+    { k: 'cart', label: '신청함', kind: 'yn', on: '여러 품목을 담아 한 번에 신청' },
+    { k: 'applyDays', label: '신청 받는 요일', kind: 'days', help: '아무것도 고르지 않으면 매일 신청 가능' },
+    { k: 'applyFrom', label: '신청 시작 시각', kind: 'time', help: '비우면 제한 없음' }, { k: 'applyTo', label: '신청 마감 시각', kind: 'time' },
+    { k: 'leadDays', label: '최소 며칠 전 신청(평일 기준)', kind: 'number', def: 0 },
+    { k: 'noWeekendStart', label: '시작일 제한', kind: 'yn', on: '주말·공휴일 시작 금지' },
+    { k: 'maxDays', label: '최대 대여 일수(평일 기준)', kind: 'number', def: 0, help: '0이면 제한 없음. 넘으면 사전 승인 체크가 필요합니다.' },
+    { k: 'weekendRule', label: '주말 규칙', kind: 'yn', on: '주말을 끼면 금요일 반출 · 월요일 반납만 허용 (아니면 사전 승인 필요)' },
+    { k: 'approvalLabel', label: '사전 승인 확인 문구', ph: '학과장님 사전 승인을 받았습니다.' },
+    { k: 'defaultStart', label: '기본 시작 시각', kind: 'time', def: '09:00' }, { k: 'defaultEnd', label: '기본 종료(반납) 시각', kind: 'time', def: '18:00' },
+    { k: 'notice', label: '신청 화면 안내문', kind: 'textarea' },
+    { k: 'enabled', label: '사용', kind: 'yn', on: '앱 메뉴에 보이기', def: true }, { k: 'order', label: '메뉴 순서', kind: 'number' },
+  ];
+}
+const TYPE_PRESETS = {
+  thing: { icon: '📦', mode: 'days', cart: true, applyDays: [1, 2, 3, 4, 5], leadDays: 1, noWeekendStart: true, enabled: true, defaultStart: '09:00', defaultEnd: '18:00' },
+  space: { icon: '🚪', mode: 'hours', cart: false, applyDays: [], leadDays: 1, enabled: true, defaultStart: '10:00', defaultEnd: '12:00' },
+  long: { icon: '🔐', mode: 'days', cart: false, applyDays: [], leadDays: 0, enabled: true, defaultStart: '09:00', defaultEnd: '18:00' },
+};
+function admTypes() {
+  const T = allTypes(); const F = ADM.cfg.fields; const C = ADM.cfg.counts;
+  admBox('<div class="alert info">새 <b>대여 유형</b>을 만들면 학생 앱 상단 메뉴에 바로 생깁니다. 유형마다 <b>신청서 항목</b>(예: 사용 인원, 지도교수, 희망 층)을 원하는 만큼 붙일 수 있어요. 코드는 고치지 않아도 됩니다.</div>' +
+    '<div class="row wrapf mt"><b class="grow">새 유형 빠르게 만들기</b><button class="btn sm" data-act="atypenew" data-k="thing">📦 물품 대여형</button><button class="btn sm" data-act="atypenew" data-k="space">🚪 공간 예약형</button><button class="btn sm" data-act="atypenew" data-k="long">🔐 장기 배정형(사물함 등)</button></div>' +
+    T.map(t => {
+      const fl = F.filter(f => f.typeId === t.id);
+      return '<div class="card mt"><div class="row wrapf"><div class="ico">' + esc(t.icon) + '</div><div class="grow"><b style="font-size:16px">' + esc(t.name) + '</b> ' + (t.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') +
+        '<div class="muted small">' + (t.mode === 'hours' ? '시간 예약' : '기간 대여') + ' · 품목 ' + ADM.cfg.items.filter(i => i.typeId === t.id).length + '개 · ID ' + esc(t.id) + '</div></div><button class="btn sm ghost" data-act="atype" data-id="' + esc(t.id) + '">유형 설정</button><button class="btn sm ghost" data-act="aitems2" data-id="' + esc(t.id) + '">품목 관리</button></div>' +
+        '<div class="small muted mt">신청서 기본 항목: 이름·학번·이메일(가입 정보) · ' + esc(L('field.phone')) + ' · ' + (t.mode === 'hours' ? '날짜·시간' : '기간') + ' · ' + esc(L('field.purpose')) + '</div>' +
+        '<table class="tbl mt"><tr><th>추가 항목</th><th>입력 종류</th><th>필수</th><th></th></tr>' + (fl.map(f => '<tr class="' + (f.enabled ? '' : 'off') + '" data-act="afield" data-id="' + esc(f.id) + '" data-t="' + esc(t.id) + '"><td><b>' + esc(f.label) + '</b>' + (f.help ? '<div class="muted small">' + esc(f.help) + '</div>' : '') + '</td><td>' + esc((KIND_OPTS.find(k => k[0] === f.kind) || [0, f.kind])[1]) + (f.options.length ? '<div class="muted small">' + esc(f.options.join(' / ')) + '</div>' : '') + '</td><td>' + (f.required ? '필수' : '-') + '</td><td class="right muted small">수정 ›</td></tr>').join('') || '<tr><td colspan="4" class="muted small">추가 항목이 없습니다.</td></tr>') + '</table>' +
+        '<button class="btn sm mt" data-act="afield" data-id="" data-t="' + esc(t.id) + '">＋ 신청서 항목 추가</button></div>';
+    }).join('') +
+    '<div class="card mt"><h3>📄 시트에서 직접 관리하는 목록</h3><div class="kv" style="grid-template-columns:110px 1fr"><span>공휴일</span><span>' + C.holidays + '일 — 신청 불가일·시작 금지일 계산에 쓰입니다. 설날·추석·대체공휴일·학교 휴일을 추가하세요.</span><span>정기일정</span><span>' + C.blocks + '개 — 강의실 수업 시간표처럼 매주 반복해서 막을 시간 (품목ID·요일·시작·종료).</span></div><a class="btn sm mt" href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 열기</a></div>' +
+    '<div class="card mt"><h3>👩‍💻 코드로 기능 넣기</h3><p class="small muted" style="margin:0">Apps Script의 Code.gs 맨 아래 <b>사용자 확장 영역</b>의 onRequestCreated_, onStatusChanged_ 함수에 코드를 넣으면 신청·상태 변경 때마다 실행됩니다.</p></div>');
+}
+function editType(id, preset) {
+  const t = id ? Object.assign({}, allTypes().find(x => x.id === id)) : Object.assign({}, TYPE_PRESETS[preset] || TYPE_PRESETS.thing);
+  formModal(id ? '유형 설정 — ' + t.name : '새 대여 유형', typeDefs(), t, {
+    desc: id ? '' : '저장하면 학생 앱 메뉴에 바로 나타납니다. 이어서 품목과 신청서 항목을 추가하세요.',
+    onSave: async x => { const r = await aapi('api_adminSaveType', x); await loadCfg(); if (!id) ADM.itemType = r.id; ADM.tab === 'menu' ? admMenu() : admTypes(); },
+    onDelete: id ? async () => { await aapi('api_adminDeleteType', id); await loadCfg(); admTypes(); } : null,
+  });
+}
+function editField(id, typeId) {
+  const f = ADM.cfg.fields.find(x => x.id === id) || { typeId: typeId, kind: 'text', required: false, enabled: true };
+  const v = Object.assign({}, f, { options: (f.options || []).join(',') });
+  formModal(id ? '신청서 항목 수정' : '신청서 항목 추가', [
+    { k: 'label', label: '항목 이름', req: true, ph: '예) 지도교수, 사용 인원, 촬영 장소' },
+    { k: 'kind', label: '입력 종류', kind: 'select', options: KIND_OPTS },
+    { k: 'options', label: '선택지 (선택 목록일 때)', ph: '예) 개인,단체', help: '쉼표로 구분' },
+    { k: 'required', label: '필수', kind: 'yn', on: '반드시 입력해야 신청 가능' }, { k: 'help', label: '안내 문구' },
+    { k: 'enabled', label: '사용', kind: 'yn', on: '신청서에 보이기', def: true }, { k: 'order', label: '순서', kind: 'number' },
+  ], v, {
+    onSave: async x => { x.typeId = typeId || f.typeId; await aapi('api_adminSaveField', x); await loadCfg(); admTypes(); },
+    onDelete: id ? async () => { await aapi('api_adminDeleteField', id); await loadCfg(); admTypes(); } : null,
+  });
+}
+
+// ── 메뉴·문구 ──
+function admMenu() {
+  const C = ADM.cfg; const T = allTypes();
+  const groupsOrder = ['메뉴', '화면', '버튼', '문구', '상태', '로그인·설치'];
+  const labelRow = l => '<div class="k">' + esc(l.desc) + '</div>' + (l.key.indexOf('show.') === 0
+    ? '<label class="check" style="margin:0"><input type="checkbox" data-lk="' + esc(l.key) + '"' + (yes(l.value) ? ' checked' : '') + '><span>보이기</span></label>'
+    : '<input data-lk="' + esc(l.key) + '" value="' + esc(l.value) + '" placeholder="' + esc(l.def) + '">');
+  const cats = T.map(t => { const cs = Array.from(new Set(C.items.filter(i => i.typeId === t.id && !i.accOnly).map(i => i.category).filter(Boolean))); return { t: t, cs: cs }; });
+  admBox('<div class="alert info">학생 앱에 보이는 메뉴 이름, 분류(세부 항목) 이름, 화면 문구를 여기서 바꿉니다. 저장하면 학생 앱을 다시 열 때 바로 반영돼요. 칸을 비우면 기본 문구로 돌아갑니다.</div>' +
+    '<div class="card mt"><h3>상단 메뉴 · 대여 유형</h3><div class="scroll"><table class="tbl"><tr><th>순서</th><th>아이콘</th><th>메뉴 이름</th><th>보이기</th></tr>' +
+    T.map(t => '<tr><td style="width:70px"><input type="number" data-tt="order" data-id="' + esc(t.id) + '" value="' + esc(t.order) + '"></td><td style="width:70px"><input data-tt="icon" data-id="' + esc(t.id) + '" value="' + esc(t.icon) + '"></td><td><input data-tt="name" data-id="' + esc(t.id) + '" value="' + esc(t.name) + '"></td><td><input type="checkbox" data-tt="enabled" data-id="' + esc(t.id) + '"' + (t.enabled ? ' checked' : '') + ' aria-label="보이기"></td></tr>').join('') +
+    '</table></div><div class="labelgrid mt">' + C.labels.filter(l => l.group === '메뉴').map(labelRow).join('') + '</div>' +
+    '<div class="row mt"><button class="btn pri" data-act="savemenu">메뉴 저장</button><button class="btn ghost" data-act="atypenew" data-k="thing">＋ 새 메뉴(대여 유형) 만들기</button></div></div>' +
+    '<div class="card mt"><h3>분류(세부 항목) 이름</h3><p class="small muted" style="margin-top:0">목록 위 분류 버튼 이름입니다. 바꾸면 그 분류의 품목이 모두 함께 바뀝니다.</p>' +
+    cats.map(x => '<div class="mt"><b>' + esc(x.t.icon + ' ' + x.t.name) + '</b>' + (x.cs.length ? '<div class="labelgrid mt">' + x.cs.map(c => '<div class="k">' + esc(c) + ' (' + C.items.filter(i => i.typeId === x.t.id && i.category === c).length + '개)</div><div class="row"><input data-cat-t="' + esc(x.t.id) + '" data-cat-from="' + esc(c) + '" value="' + esc(c) + '"><button class="btn sm" data-act="rencat" data-t="' + esc(x.t.id) + '" data-c="' + esc(c) + '">바꾸기</button></div>').join('') + '</div>' : '<div class="muted small">분류가 없습니다.</div>') + '</div>').join('') + '</div>' +
+    groupsOrder.filter(g => g !== '메뉴').map(g => '<div class="card mt"><h3>' + esc(g) + ' 문구</h3><div class="labelgrid">' + C.labels.filter(l => l.group === g).map(labelRow).join('') + '</div><button class="btn pri mt" data-act="savelabels" data-g="' + esc(g) + '">저장</button></div>').join(''));
+}
+
+// ── 설정 ──
+function admSettings() {
+  const C = ADM.cfg;
+  const defs = C.settings.filter(s => s.key !== 'calendarId').map(s => ({ k: s.key, label: s.label, kind: s.kind === 'yn' ? 'yn' : s.kind, help: s.desc, on: '켜기', rows: s.key === 'guideText' ? 10 : 3 }));
+  const vals = {}; C.settings.forEach(s => { vals[s.key] = s.value; });
+  admBox('<div class="two"><div class="card"><h3>앱 설정</h3>' + (isSuper() ? '' : '<div class="alert warn">설정은 최고관리자만 바꿀 수 있습니다.</div>') + '<div id="sForm">' + formHTML(defs, vals) + '</div>' + (isSuper() ? '<button class="btn pri block mt" data-act="savesettings">설정 저장</button>' : '') + '</div>' +
+    '<div class="stack"><div class="card"><h3>📮 알림 상태</h3><div class="kv" style="grid-template-columns:130px 1fr"><span>앱 푸시</span><span>' + (C.push.enabled ? '<span class="pill ok">켜짐</span>' : '<span class="pill mute">꺼짐</span>') + ' · 알림 켠 학생 기기 ' + C.counts.pushUsers + '대</span><span>오늘 남은 메일</span><span>' + (C.quota == null ? '-' : C.quota + '통') + '</span><span>매일 9시 작업</span><span>' + (C.triggerOn ? '<span class="pill ok">켜짐</span>' : '<span class="pill bad">꺼짐</span>') + '</span><span>서버 버전</span><span>' + esc(C.version) + '</span></div>' +
+    '<div class="row wrapf mt"><button class="btn sm" data-act="testmail">테스트 메일 받기</button>' + (isSuper() ? '<button class="btn sm ghost" data-act="trigger">매일 작업 다시 설치</button>' : '') + '</div></div>' +
+    '<div class="card"><h3>🔔 이 기기에서 관리자 알림 받기</h3><p class="small muted" style="margin-top:0">새 신청과 매일 아침 현황을 이 기기로 받습니다. 지금 이 기기: ' + (C.push.mine ? C.push.mine + '대 연결됨' : '연결 안 됨') + '</p><div class="row wrapf"><button class="btn sm pri" data-act="admpushon">알림 켜기</button><button class="btn sm ghost" data-act="admpushtest">테스트 알림</button></div>' + (IS_IOS && !STANDALONE ? '<p class="help">아이폰은 관리자 앱을 홈 화면에 설치해서 열어야 알림을 켤 수 있어요.</p>' : '') + '</div>' +
+    '<div class="card"><h3>📄 데이터 원본</h3><p class="small muted" style="margin-top:0">모든 데이터는 구글 스프레드시트에 저장됩니다. 직접 열어 수정·백업할 수 있어요.</p><a class="btn sm" href="' + esc(C.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 열기</a></div></div></div>');
+  ADM.sDefs = defs;
+}
+
+// ── 데이터 정리 ──
+function admClean() {
+  const def = keyAdd(B.today, -180);
+  admBox('<div class="card" style="max-width:640px"><h3>🧹 오래된 신청 정리</h3><p class="small muted" style="margin-top:0">선택한 날짜 <b>이전에 접수된</b> 신청 중 고른 상태의 기록을 지웁니다. 지우기 전에 구글 드라이브에 백업 파일을 만들 수 있어요.</p>' +
+    (isSuper() ? '' : '<div class="alert warn">데이터 정리는 최고관리자만 할 수 있습니다.</div>') +
+    '<label class="f"><span>기준 날짜 (이 날짜 이전 접수분)</span><input type="date" id="cBefore" value="' + def + '"></label>' +
+    '<label class="f"><span>정리할 상태</span><div class="checks">' + ['반납완료', '거절', '취소', '대기', '승인'].map(s => '<label><input type="checkbox" name="cst" value="' + s + '"' + (['반납완료', '거절', '취소'].indexOf(s) >= 0 ? ' checked' : '') + '>' + esc(stName(s)) + '</label>').join('') + '</div><div class="help">대기·승인 중인 신청은 보통 지우지 않습니다.</div></label>' +
+    '<label class="check"><input type="checkbox" id="cBackup" checked><span>지우기 전에 백업 스프레드시트 만들기 (권장)</span></label>' +
+    '<div class="row mt"><button class="btn ghost" data-act="cprev"' + (isSuper() ? '' : ' disabled') + '>대상 개수 확인</button><button class="btn bad" data-act="crun"' + (isSuper() ? '' : ' disabled') + '>정리 실행</button></div><div id="cOut"></div></div>' +
+    '<div class="card mt" style="max-width:640px"><h3>⏱ 자동 정리</h3><p class="small muted" style="margin:0">설정 탭의 <b>자동 정리(일)</b>에 숫자를 넣으면(예: 365) 매일 아침 그보다 오래된 처리 완료 기록을 백업 후 자동으로 지웁니다. 현재: <b>' + esc((ADM.cfg.settings.find(s => s.key === 'autoCleanupDays') || {}).value || '0') + '일</b> (0 = 꺼짐)</p></div>' +
+    '<div class="card mt" style="max-width:640px"><h3>👥 사용자 명단 정리</h3><p class="small muted" style="margin:0">졸업생 등은 [사용자] 탭에서 골라 한꺼번에 삭제할 수 있어요.</p></div>');
+}
+function cleanOpts() { return { before: $('#cBefore').value, statuses: $$('[name=cst]').filter(x => x.checked).map(x => x.value), backup: $('#cBackup').checked }; }
+
+// ── 관리자 계정 ──
+function admAccounts() {
+  const C = ADM.cfg;
+  admBox('<div class="two"><div class="card"><div class="row"><h3 class="grow" style="margin:0">관리자 계정</h3>' + (isSuper() ? '<button class="btn sm pri" data-act="aadmin" data-id="">＋ 관리자 추가</button>' : '') + '</div>' +
+    '<table class="tbl mt"><tr><th>이메일</th><th>권한</th><th>최근 로그인</th></tr>' + C.admins.map(a => '<tr class="' + (a.enabled ? '' : 'off') + '"' + (isSuper() ? ' data-act="aadmin" data-id="' + esc(a.email) + '"' : '') + '><td><b>' + esc(a.name || a.email) + '</b><div class="muted small">' + esc(a.email) + '</div></td><td>' + esc(a.role) + '</td><td class="small muted">' + esc(a.lastLogin || '-') + '</td></tr>').join('') + '</table>' +
+    '<p class="help">관리자는 관리자 앱(admin.html)에서 이메일과 비밀번호로 로그인합니다. 한 번 로그인하면 그 기기에서 계속 유지됩니다.</p></div>' +
+    '<div class="card"><h3>내 비밀번호 변경</h3><label class="f"><span>현재 비밀번호</span><input type="password" id="pOld"></label><label class="f"><span>새 비밀번호 (6자 이상)</span><input type="password" id="pNew"></label><button class="btn pri block mt" data-act="chpw">변경</button></div></div>');
+}
+function editAdmin(email) {
+  const a = ADM.cfg.admins.find(x => x.email === email) || { role: '관리자', enabled: true };
+  formModal(email ? '관리자 수정' : '관리자 추가', [
+    { k: 'email', label: '이메일', kind: 'email', req: true, ro: !!email }, { k: 'name', label: '이름(표시용)' },
+    { k: 'role', label: '권한', kind: 'select', options: [['관리자', '관리자 — 신청 처리·사용자·품목 관리'], ['최고관리자', '최고관리자 — 설정·관리자 계정·데이터 정리까지']] },
+    { k: 'password', label: email ? '새 비밀번호 (바꿀 때만)' : '첫 비밀번호 (6자 이상)', kind: 'password', req: !email }, { k: 'enabled', label: '사용', kind: 'yn', on: '로그인 허용', def: true },
+  ], Object.assign({}, a, { password: '' }), {
+    onSave: async x => { await aapi('api_adminSaveAdmin', x); await loadCfg(); admAccounts(); },
+    onDelete: email ? async () => { await aapi('api_adminDeleteAdmin', email); await loadCfg(); admAccounts(); } : null,
+  });
+}
+
+// ── 설치·공유 ──
+function admShare() {
+  const base = (ADM.cfg.appUrl || appBase()).replace(/index\.html$/, '');
+  const adminUrl = appBase() + 'admin.html';
+  admBox('<div class="two"><div class="card"><h3>👥 학생용 설치 링크</h3><code class="url">' + esc(base) + '</code><div class="row mt"><button class="btn sm" data-act="copy" data-t="' + esc(base) + '">링크 복사</button><a class="btn sm ghost" href="' + esc(base) + '" target="_blank" rel="noopener">열어 보기</a></div>' +
+    '<div class="mt center"><div class="qr">' + qrImg(base) + '</div><div class="help">QR 이미지를 길게 누르거나 우클릭해 저장한 뒤 포스터·공지에 붙이세요.</div></div>' +
+    '<div class="alert info mt" style="white-space:normal"><b>학생 안내 문구 예시</b><br>① 링크를 휴대폰으로 열기 → ② 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가] → ③ 홈 화면의 "영상 대여" 아이콘으로 열기 → ④ [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기 → ⑤ [내 정보]에서 알림 켜기</div>' +
+    '<button class="btn sm mt" data-act="copy" data-t="' + esc('[영상콘텐츠과 대여 앱 설치]\n' + base + '\n1) 링크를 휴대폰으로 열기\n2) 안드로이드: [앱 설치하기] / 아이폰: Safari 공유 버튼 → [홈 화면에 추가]\n3) 홈 화면의 "영상 대여" 아이콘으로 열기\n4) [처음 가입하기]에서 학번·이름 확인 후 이메일·비밀번호 정하기\n5) [내 정보]에서 알림 켜기') + '">안내 문구 복사</button></div>' +
+    '<div class="stack"><div class="card"><h3>⚙️ 관리자 앱 링크 (별도 창)</h3><code class="url">' + esc(adminUrl) + '</code><div class="row mt"><button class="btn sm" data-act="copy" data-t="' + esc(adminUrl) + '">복사</button></div><p class="help">관리자 앱도 같은 방법으로 홈 화면에 설치할 수 있어요(톱니 아이콘). 학생용과 따로 열리고, 로그인도 따로 유지됩니다.</p>' + (STANDALONE ? '' : '<button class="btn sm ghost mt" data-act="nav" data-view="install">이 기기에 관리자 앱 설치</button>') + '</div>' +
+    '<div class="card"><h3>🔗 홈페이지에 링크 걸기</h3><p class="small muted" style="margin-top:0">학과 홈페이지·공지에는 위 학생용 링크를 그대로 걸면 됩니다. 설치형 앱은 다른 사이트 안에 끼워 넣으면 설치·알림이 되지 않으니 링크로 연결하세요.</p></div></div></div>');
+}
+
+/* ═════════ 클릭 동작 ═════════ */
+const ACT = {
+  home: () => { if (MODE === 'admin') { ADM.tab = 'req'; viewAdmin(); } else if (ME) go('list', { typeId: (B.types[0] || {}).id }); },
+  type: el => go('list', { typeId: el.dataset.id }),
+  nav: el => go(el.dataset.view),
+  cat: el => { V.p.cat = el.dataset.cat; viewList(V.p); },
+  item: el => go('item', { itemId: el.dataset.id }),
+  addcart: el => addCart(el.dataset.id),
+  ym: el => { V.p.ym = ymAdd(V.p.ym, Number(el.dataset.n)); drawCal(); loadMonth(); },
+  pickday: el => pickDay(el.dataset.k),
+  qty: el => { V.p.qty = Math.max(1, (V.p.qty || 1) + Number(el.dataset.d)); drawPick(); },
+  accq: el => { V.p.acc[el.dataset.id] = Math.max(0, (V.p.acc[el.dataset.id] || 0) + Number(el.dataset.d)); drawPick(); },
+  pick2cart: () => {
+    const p = V.p; const c = cart().filter(x => x.id !== p.itemId);
+    if (c.length && itemById(c[0].id) && itemById(c[0].id).typeId !== p.typeId) { toast(L('nav.cart') + '에는 같은 유형만 담을 수 있어요.', 'bad'); return; }
+    c.push(linesFromPick()[0]); setCart(c); store.set('cartRange', pickRange()); toast('🧺 ' + L('nav.cart') + '에 담았어요. (기간은 신청서에서 한 번에 정해요)', 'ok');
+  },
+  pick2apply: () => { const r = pickRange(); go('apply', { typeId: V.p.typeId, lines: linesFromPick(), start: r.start, end: r.end }); },
+  cartdel: el => { setCart(cart().filter(x => x.id !== el.dataset.id)); viewCart(); },
+  cart2apply: () => { const c = cart().filter(x => itemById(x.id)); const r = store.get('cartRange', null); go('apply', { typeId: itemById(c[0].id).typeId, lines: c.map(x => ({ id: x.id, qty: x.qty || 1, acc: x.acc || {} })), start: r && r.start, end: r && r.end, fromCart: true }); },
+  lqty: el => { const l = V.p.lines.find(x => x.id === el.dataset.id); l.qty = Math.max(1, l.qty + Number(el.dataset.d)); drawLines(); drawChk(); },
+  lacc: el => { const [lid, aid] = el.dataset.id.split('|'); const l = V.p.lines.find(x => x.id === lid); l.acc = l.acc || {}; l.acc[aid] = Math.max(0, (l.acc[aid] || 0) + Number(el.dataset.d)); drawLines(); drawChk(); },
+  ldel: el => { V.p.lines = V.p.lines.filter(x => x.id !== el.dataset.id); drawLines(); applyCheck(); },
+  copy: el => copyText(el.dataset.t),
+  cancelreq: async el => {
+    if (!(await confirmBox(el.dataset.id + ' 신청을 취소할까요?', { danger: true, ok: '신청 취소' }))) return;
+    try { await uapi('api_cancel', el.dataset.id); toast('취소했습니다.', 'ok'); await refreshMy(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  btype: el => { V.p.typeId = el.dataset.id; V.p.day = null; viewBoard(V.p); },
+  bym: el => { const n = Number(el.dataset.n); V.p.ym = n === 0 ? B.today.slice(0, 7) : ymAdd(V.p.ym, n); V.p.day = null; $('#bcal').innerHTML = '<div class="loading"><div class="spin"></div></div>'; loadBoard(); },
+  bday: el => { V.p.day = el.dataset.k; drawBoard(); },
+  // 설치
+  doinstall: async () => { if (!DEFER) { toast('브라우저 메뉴에서 [앱 설치]를 눌러 주세요.'); return; } DEFER.prompt(); try { const r = await DEFER.userChoice; if (r.outcome === 'accepted') toast('설치했어요. 홈 화면의 아이콘으로 열어 주세요.', 'ok', 6000); } catch (e) { } DEFER = null; },
+  skipinstall: () => { store.set('skipInstall', true); MODE === 'admin' ? bootAdmin() : start(); },
+  // 로그인·가입
+  login: async () => {
+    const id = $('#lgId').value.trim(), pw = $('#lgPw').value;
+    if (!id || !pw) { $('#lgMsg').innerHTML = '<div class="alert bad">이메일(또는 학번)과 비밀번호를 입력해 주세요.</div>'; return; }
+    try { const r = await rpc('api_login', { login: id, password: pw, device: deviceName() }); store.set('lastLogin', id); userSignedIn(r); }
+    catch (e) { $('#lgMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+  },
+  tojoin: () => go('join', { step: 1 }),
+  tologin: () => go('login'),
+  joincheck: async () => {
+    const sid = $('#jSid').value.trim(), name = $('#jName').value.trim();
+    if (!sid || !name) { $('#jMsg').innerHTML = '<div class="alert bad">학번과 이름을 입력해 주세요.</div>'; return; }
+    try { const r = await rpc('api_join', { studentId: sid, name: name, checkOnly: true }); go('join', { step: 2, studentId: sid, name: r.name }); }
+    catch (e) { $('#jMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+  },
+  joindo: async el => {
+    const p = V.p; const pw = $('#jPw').value, pw2 = $('#jPw2').value;
+    if (pw !== pw2) { $('#jMsg').innerHTML = '<div class="alert bad">비밀번호 확인이 일치하지 않습니다.</div>'; return; }
+    el.disabled = true;
+    try { const r = await rpc('api_join', { studentId: p.studentId, name: p.name, email: $('#jEm').value.trim(), password: pw, phone: $('#jPh').value.trim(), agree: $('#jAgree').checked, device: deviceName() }); store.set('lastLogin', $('#jEm').value.trim()); toast('가입했어요. 환영합니다!', 'ok'); userSignedIn(r); }
+    catch (e) { el.disabled = false; $('#jMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+  },
+  logout: async () => { if (!(await confirmBox('이 기기에서 로그아웃할까요?'))) return; try { await PUSH.disable('user'); } catch (e) { } try { await rpc('api_logout', U.token); } catch (e) { } userSignedOut(); },
+  saveme: async () => { try { ME = await uapi('api_updateMe', { email: $('#acEm').value.trim(), phone: $('#acPh').value.trim() }); toast('저장했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } },
+  mypw: async () => { try { await uapi('api_updateMe', { oldPassword: $('#acOld').value, newPassword: $('#acNew').value }); toast('비밀번호를 바꿨습니다.', 'ok'); $('#acOld').value = ''; $('#acNew').value = ''; } catch (e) { toast(errMsg(e), 'bad'); } },
+  pushon: async el => { el.disabled = true; try { const r = await PUSH.enable('user'); toast('📲 알림을 켰어요.' + (r && r.test === 'ok' ? ' 확인 알림을 보냈어요.' : ''), 'ok', 6000); } catch (e) { toast(errMsg(e), 'bad', 6000); } el.disabled = false; V.view === 'done' ? drawPushCard($('#pushCard'), true) : viewAccount(); },
+  pushoff: async () => { try { await PUSH.disable('user'); toast('이 기기의 알림을 껐어요. 이제 메일로 알려 드려요.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } viewAccount(); },
+  // 관리자
+  admlogin: async () => {
+    const em = $('#aEm').value.trim(), pw = $('#aPw').value;
+    if (!em || !pw) { $('#aMsg').innerHTML = '<div class="alert bad">이메일과 비밀번호를 입력해 주세요.</div>'; return; }
+    try { const r = await rpc('api_adminLogin', em, pw, deviceName()); ADM.token = r.token; ADM.me = r.me; store.set('atoken', r.token); store.set('lastAdmin', em); ADM.cfg = null; viewAdmin(); startAdminPoll(); }
+    catch (e) { $('#aMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
+  },
+  admlogout: async () => { if (!(await confirmBox('이 기기에서 관리자 로그아웃할까요?'))) return; try { await rpc('api_adminLogout', ADM.token); } catch (e) { } ADM.token = ''; ADM.me = null; ADM.cfg = null; store.set('atoken', ''); viewAdminLogin(); },
+  atab: el => { ADM.tab = el.dataset.tab; viewAdmin(); },
+  aftype: el => { ADM.f.typeId = el.dataset.id; ADM.f.category = ''; admReq(); },
+  afst: el => { ADM.f.status = el.dataset.s; loadAdmReq(); },
+  afcat: el => { ADM.f.category = el.dataset.c; loadAdmReq(); },
+  areload: () => loadAdmReq(),
+  sel: el => { el.checked ? ADM.sel.add(el.dataset.id) : ADM.sel.delete(el.dataset.id); drawAdmList(); },
+  selall: el => { ADM.sel = el.checked ? new Set(ADM.data.list.map(x => x.id)) : new Set(); drawAdmList(); },
+  selnone: () => { ADM.sel = new Set(); drawAdmList(); },
+  bulk: el => setStatusFlow(Array.from(ADM.sel), el.dataset.s),
+  ast: el => setStatusFlow([el.dataset.id], el.dataset.s),
+  anote: async el => { const x = ADM.data.list.find(r => r.id === el.dataset.id); const v = await promptBox('관리자 메모', { label: '메모 (신청자 화면에도 보입니다)', value: x.note }); if (v === null) return; try { await aapi('api_adminSaveNote', x.id, v); toast('저장했습니다.', 'ok'); loadAdmReq(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  adel: async el => { if (!(await confirmBox(el.dataset.id + ' 기록을 완전히 삭제할까요? 되돌릴 수 없습니다.', { danger: true, ok: '삭제' }))) return; try { await aapi('api_adminDeleteRequests', [el.dataset.id]); toast('삭제했습니다.', 'ok'); loadAdmReq(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  // 사용자
+  uimport: () => importModal(),
+  ugroups: () => groupsModal(),
+  uedit: el => editUser(el.dataset.id),
+  ujoined: el => { ADM.uf.joined = el.dataset.v; drawUsers(); },
+  ugroup: el => { ADM.uf.group = el.dataset.g; drawUsers(); },
+  usel: el => { el.checked ? ADM.usel.add(el.dataset.id) : ADM.usel.delete(el.dataset.id); drawUBulk(); },
+  uselall: el => { $$('[data-act=usel]').forEach(c => { c.checked = el.checked; el.checked ? ADM.usel.add(c.dataset.id) : ADM.usel.delete(c.dataset.id); }); drawUBulk(); },
+  uselnone: () => { ADM.usel = new Set(); drawUsers(); },
+  ubulkg: el => {
+    const add = el.dataset.m === 'add'; const ids = Array.from(ADM.usel);
+    formModal(ids.length + '명에게 권한 ' + (add ? '추가' : '빼기'), [{ k: 'groups', label: '권한 그룹', kind: 'multi', options: groupOptions() }], {}, {
+      onSave: async x => { if (!x.groups.length) throw new Error('그룹을 하나 이상 골라 주세요.'); await aapi('api_adminUserGroups', ids, add ? x.groups : [], add ? [] : x.groups); ADM.usel = new Set(); await admUsers(); },
+    });
+  },
+  ureset: async () => { const ids = Array.from(ADM.usel); if (!(await confirmBox(ids.length + '명의 비밀번호를 초기화할까요?\n학생은 학번·이름으로 다시 가입해 새 비밀번호를 정합니다.'))) return; try { const r = await aapi('api_adminResetUsers', ids); toast(r.reset + '명 초기화했습니다.', 'ok'); ADM.usel = new Set(); admUsers(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  udel: async () => { const ids = Array.from(ADM.usel); if (!(await confirmBox(ids.length + '명을 명단에서 삭제할까요?\n로그인과 알림 연결도 함께 지워집니다. 신청 기록은 남습니다.', { danger: true, ok: ids.length + '명 삭제' }))) return; try { const r = await aapi('api_adminDeleteUsers', ids); toast(r.deleted + '명 삭제했습니다.', 'ok'); ADM.usel = new Set(); admUsers(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  // 품목·유형
+  aitype: el => { ADM.itemType = el.dataset.id; admItems(); },
+  aitem: el => editItem(el.dataset.id),
+  aitems2: el => { ADM.itemType = el.dataset.id; ADM.tab = 'items'; viewAdmin(); },
+  atype: el => editType(el.dataset.id),
+  atypenew: el => editType('', el.dataset.k),
+  afield: el => editField(el.dataset.id, el.dataset.t),
+  // 메뉴·문구
+  savemenu: async el => {
+    el.disabled = true;
+    try {
+      for (const t of allTypes()) {
+        const get = k => $('[data-tt="' + k + '"][data-id="' + t.id + '"]');
+        const nt = Object.assign({}, t, { name: get('name').value.trim() || t.name, icon: get('icon').value.trim() || t.icon, order: Number(get('order').value) || t.order, enabled: get('enabled').checked });
+        if (nt.name !== t.name || nt.icon !== t.icon || nt.order !== t.order || nt.enabled !== t.enabled) await aapi('api_adminSaveType', nt);
+      }
+      const obj = {}; ADM.cfg.labels.filter(l => l.group === '메뉴').forEach(l => { const inp = $('[data-lk="' + l.key + '"]'); obj[l.key] = inp.type === 'checkbox' ? (inp.checked ? 'Y' : 'N') : inp.value.trim(); });
+      await aapi('api_adminSaveLabels', obj); await loadCfg(); toast('메뉴를 저장했습니다.', 'ok'); admMenu();
+    } catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; }
+  },
+  savelabels: async el => {
+    const obj = {}; ADM.cfg.labels.filter(l => l.group === el.dataset.g).forEach(l => { const inp = $('[data-lk="' + l.key + '"]'); obj[l.key] = inp.type === 'checkbox' ? (inp.checked ? 'Y' : 'N') : inp.value.trim(); });
+    try { await aapi('api_adminSaveLabels', obj); await loadCfg(); toast('저장했습니다.', 'ok'); admMenu(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  rencat: async el => {
+    const inp = $$('[data-cat-t]').find(x => x.dataset.catT === el.dataset.t && x.dataset.catFrom === el.dataset.c); const to = inp.value.trim();
+    if (!to || to === el.dataset.c) return;
+    try { const r = await aapi('api_adminRenameCategory', el.dataset.t, el.dataset.c, to); toast(r.changed + '개 품목의 분류를 바꿨습니다.', 'ok'); await loadCfg(); admMenu(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  // 설정 등
+  savesettings: async el => { const v = formRead($('#sForm'), ADM.sDefs); el.disabled = true; try { await aapi('api_adminSaveSettings', v); await loadCfg(); toast('설정을 저장했습니다.', 'ok'); admSettings(); } catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; } },
+  testmail: async () => { try { const r = await aapi('api_adminTestMail'); toast(r === '발송' ? ADM.me.email + ' 로 테스트 메일을 보냈어요.' : '메일 결과: ' + r, r === '발송' ? 'ok' : 'bad'); } catch (e) { toast(errMsg(e), 'bad'); } },
+  trigger: async () => { try { await aapi('api_adminInstallTriggers'); toast('매일 9시 작업을 설치했어요.', 'ok'); await loadCfg(); admSettings(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  admpushon: async el => { el.disabled = true; try { if (!PUSH.supported()) throw new Error(IS_IOS ? '아이폰은 관리자 앱을 홈 화면에 설치해서 열어야 알림을 켤 수 있어요.' : '이 브라우저는 앱 알림을 지원하지 않습니다.'); await PUSH.enable('admin'); toast('이 기기에서 관리자 알림을 받습니다.', 'ok'); await loadCfg(); admSettings(); } catch (e) { toast(errMsg(e), 'bad', 6000); el.disabled = false; } },
+  admpushtest: async () => { try { await aapi('api_adminPushTest'); toast('테스트 알림을 보냈어요.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } },
+  cprev: async () => { try { const r = await aapi('api_adminCleanupPreview', cleanOpts()); $('#cOut').innerHTML = '<div class="alert info">정리 대상: <b>' + r.count + '건</b></div>'; } catch (e) { toast(errMsg(e), 'bad'); } },
+  crun: async el => {
+    const o = cleanOpts();
+    try {
+      const pv = await aapi('api_adminCleanupPreview', o);
+      if (!pv.count) { $('#cOut').innerHTML = '<div class="alert info">정리할 기록이 없습니다.</div>'; return; }
+      if (!(await confirmBox(pv.count + '건을 삭제합니다.' + (o.backup ? '\n삭제 전에 백업 파일을 만듭니다.' : '\n백업 없이 삭제하면 되돌릴 수 없습니다.'), { danger: true, ok: pv.count + '건 정리' }))) return;
+      el.disabled = true; $('#cOut').innerHTML = '<div class="loading"><div class="spin"></div>정리 중…</div>';
+      const r = await aapi('api_adminCleanup', o);
+      $('#cOut').innerHTML = '<div class="alert ok">' + r.deleted + '건을 정리했습니다.' + (r.backupUrl ? ' <a href="' + esc(r.backupUrl) + '" target="_blank" rel="noopener">백업 파일 열기</a>' : '') + '</div>';
+    } catch (e) { toast(errMsg(e), 'bad'); }
+    el.disabled = false;
+  },
+  aadmin: el => editAdmin(el.dataset.id),
+  chpw: async () => { try { await aapi('api_adminChangePw', $('#pOld').value, $('#pNew').value); toast('비밀번호를 바꿨습니다.', 'ok'); $('#pOld').value = ''; $('#pNew').value = ''; } catch (e) { toast(errMsg(e), 'bad'); } },
+};
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el || el.disabled) return;
+  const fn = ACT[el.dataset.act]; if (!fn) return;
+  if (el.tagName !== 'INPUT') e.preventDefault();
+  fn(el, e);
+});
+
+/* ═════════ 시작 ═════════ */
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); DEFER = e; if (V.view === 'install') viewInstall(); });
+window.addEventListener('appinstalled', () => { toast('설치했어요. 홈 화면의 아이콘으로 열어 주세요.', 'ok', 6000); });
+if ('serviceWorker' in navigator && !window.__RENTAL_DEMO) navigator.serviceWorker.register('sw.js').catch(() => { });
+let POLL = null;
+async function poll() { if (document.hidden || !B) return; if (MODE === 'user' && ME) await refreshMy(true); }
+async function start() {
+  try { B = await rpc('api_bootstrap', U.token); } catch (e) { viewFatal(e); return; }
+  LB = B.labels || {}; applyTheme();
+  if (!B.me) { U.token = ''; store.set('utoken', ''); ME = null; go('login'); return; }
+  ME = B.me;
+  const h = location.hash.replace('#', '');
+  if (['my', 'board', 'guide', 'cart', 'account'].indexOf(h) >= 0) go(h); else go('list', { typeId: (B.types[0] || {}).id });
+  refreshMy(true);
+  if (!POLL) POLL = setInterval(poll, ((B.settings && B.settings.pollSeconds) || 60) * 1000);
+}
+async function bootUser() {
+  applyTheme();
+  if (!API_OK) { viewConfigError(); return; }
+  const needInstall = !STANDALONE && IS_MOBILE && !store.get('skipInstall', false) && !window.__RENTAL_DEMO;
+  if (needInstall && !U.token) { try { B = await rpc('api_bootstrap', ''); LB = B.labels || {}; applyTheme(); } catch (e) { } go('install'); return; }
+  await start();
+}
+function startAdminPoll() {
+  if (POLL) return;
+  POLL = setInterval(async () => {
+    if (document.hidden || !ADM.token) return;
+    try { const r = await aapi('api_adminRequests', { status: '대기', limit: 1 }); const n = r.counts['대기'] || 0; if (ADM.pending != null && n > ADM.pending) toast('🆕 새 신청 ' + (n - ADM.pending) + '건이 들어왔어요.', 'ok', 7000); ADM.pending = n; } catch (e) { }
+  }, 60000);
+}
+async function bootAdmin() {
+  applyTheme();
+  if (!API_OK) { viewConfigError(); return; }
+  ADM.token = store.get('atoken', '');
+  if (ADM.token) { try { ADM.me = await rpc('api_adminMe', ADM.token); } catch (e) { if (/AUTH_REQUIRED/.test(errMsg(e))) { ADM.token = ''; store.set('atoken', ''); } else { viewFatal(e); return; } } }
+  if (!ADM.token) { viewAdminLogin(); return; }
+  await viewAdmin(); startAdminPoll();
+}
+window.addEventListener('hashchange', () => { const h = location.hash.replace('#', ''); if (MODE === 'user' && ME && ['my', 'board', 'guide', 'cart', 'account'].indexOf(h) >= 0) go(h); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+if (MODE === 'admin') bootAdmin(); else bootUser();

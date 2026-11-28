@@ -1,0 +1,16 @@
+{
+  "id": "./admin.html",
+  "name": "영상콘텐츠과 대여 관리",
+  "short_name": "대여 관리",
+  "description": "대여 신청 처리·사용자·품목 관리",
+  "lang": "ko",
+  "start_url": "./admin.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0e0e11",
+  "theme_color": "#0e0e11",
+  "icons": [
+    { "src": "icons/admin-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/admin-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
