@@ -295,7 +295,11 @@ input[type=date],input[type=time]{min-width:0}
 .plx:hover,.plx:focus-visible{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
 .picklist .pladd{width:100%}
 .accshort{font-weight:700}
-/* 품목 카드: 설명은 '오늘 대여 가능' 줄 바로 위(아래쪽)에 붙여서 모든 카드가 같은 모양 */
-.item>.idesc{margin-top:auto;padding-top:12px}
-.item>.idesc+.availbox{margin-top:0;padding-top:10px}
-.item>.idesc+.row.mt{margin-top:0}
+/* 품목 카드: 모든 카드를 같은 크기로. 제목·태그 칸과 설명 칸 높이를 가장 큰 카드에 맞추므로(앱이 잼)
+   설명은 모든 카드에서 같은 위치에서 시작합니다. 6줄이 넘는 설명은 칸 안에서 밀어서 봅니다. */
+.item>.ihead{min-height:var(--hh,0px)}
+.item>.idesc{margin-top:12px;min-height:var(--dh,0px);max-height:calc(1.5em * 6);line-height:1.5;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.item>.idesc:empty{margin-top:12px}
+.eqmeasure .item{display:flex;flex-direction:column}
+#grid{grid-auto-rows:1fr}
+.item>.idesc.more{-webkit-mask-image:linear-gradient(to bottom,#000 72%,transparent);mask-image:linear-gradient(to bottom,#000 72%,transparent)}

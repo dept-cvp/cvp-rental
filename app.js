@@ -438,16 +438,47 @@ function viewList(p) {
     const q = (p.q || '').trim().toLowerCase();
     const list = all.filter(i => (!p.cat || i.category === p.cat) && (!q || (i.name + ' ' + i.desc + ' ' + i.category).toLowerCase().indexOf(q) >= 0));
     $('#grid').innerHTML = list.map(i => itemCard(i, t)).join('') || '<div class="empty" style="grid-column:1/-1">검색 결과가 없습니다.</div>';
+    LIST_EQ = () => equalizeCards(t, all); LIST_EQ();
   };
   $('#q').oninput = e => { p.q = e.target.value; draw(); };
   draw();
 }
+// 모든 품목 카드를 같은 크기로: 이 유형의 모든 품목(지금 안 보이는 분류 포함)을 같은 폭으로 재서
+// 제목·태그 칸과 설명 칸을 가장 큰 높이에 맞춥니다. 설명은 모든 카드에서 같은 위치에서 시작합니다.
+// 설명이 아주 길면(6줄 넘음) 설명 칸 안에서 밀어서 봅니다. 품목이 늘거나 화면 폭이 바뀌면 다시 잽니다.
+let LIST_EQ = null;
+function equalizeCards(t, all) {
+  const g = $('#grid'); if (!g) return;
+  const vis = $$('.item', g); if (!vis.length) return;
+  const w = vis[0].getBoundingClientRect().width; if (!w) return;
+  const m = document.createElement('div');
+  m.className = 'eqmeasure'; m.setAttribute('aria-hidden', 'true');
+  m.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;pointer-events:none;width:' + w + 'px';
+  m.innerHTML = all.map(i => itemCard(i, t)).join('');
+  document.body.appendChild(m);
+  let hh = 0, dh = 0, cap = 0;
+  $$('.item', m).forEach(c => {
+    const h = c.querySelector(':scope > .ihead'), d = c.querySelector(':scope > .idesc');
+    if (h) hh = Math.max(hh, h.getBoundingClientRect().height);
+    if (d) { dh = Math.max(dh, d.scrollHeight); cap = cap || parseFloat(getComputedStyle(d).maxHeight) || 0; }
+  });
+  m.remove();
+  g.style.setProperty('--hh', Math.ceil(hh) + 'px');
+  g.style.setProperty('--dh', Math.ceil(cap ? Math.min(dh, cap) : dh) + 'px');
+  // 칸보다 긴 설명: 아래를 흐리게 해서 밀어 볼 수 있다는 것을 알려 주고, 끝까지 내리면 흐림을 없앱니다.
+  $$('.item > .idesc', g).forEach(d => {
+    const mark = () => d.classList.toggle('more', d.scrollHeight - d.clientHeight - d.scrollTop > 2);
+    if (d.scrollHeight > d.clientHeight + 1) { d.tabIndex = 0; d.setAttribute('aria-label', '설명 (밀어서 더 보기)'); d.onscroll = mark; } mark();
+  });
+}
+window.addEventListener('resize', debounce(() => { if (V && V.view === 'list' && LIST_EQ) LIST_EQ(); }, 150));
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (V && V.view === 'list' && LIST_EQ) LIST_EQ(); });
 function itemCard(i, t) {
   const pct = i.total ? Math.round(i.availToday / i.total * 100) : 0;
   const cls = i.availToday <= 0 ? 'r' : (pct < 35 ? 'y' : 'g');
   return '<div class="card item' + (i.allowed ? '' : ' noperm') + '"><div class="ihead">' + (i.image ? '<img class="thumb" src="' + esc(i.image) + '" alt="">' : '<div class="ico">' + esc(t.icon) + '</div>') +
     '<div class="grow"><div class="iname">' + esc(i.name) + '</div><div class="tags">' + (i.category ? '<span class="tag">' + esc(i.category) + '</span>' : '') + (i.eligText ? '<span class="tag ' + (i.allowed ? 'elig' : 'no') + '">' + (i.allowed ? '' : '🔒 ') + esc(i.eligText) + '</span>' : '') + '</div></div></div>' +
-    (i.desc ? '<div class="idesc">' + esc(i.desc) + '</div>' : '') +
+    '<div class="idesc">' + esc(i.desc || '') + '</div>' +
     (t.mode === 'days' ? '<div class="availbox"><div class="avail"><span class="muted small">' + esc(L('avail.today')) + (i.maxPer ? ' · 1인 최대 ' + i.maxPer + '개' : '') + '</span><span><b class="v ' + cls + '">' + i.availToday + '</b><span class="muted small"> / ' + i.total + '개</span></span></div><div class="bar"><i class="' + cls + '" style="width:' + pct + '%"></i></div></div>' : '') +
     '<div class="row mt">' + (t.restriction ? '<button class="btn sm ghost grow" data-act="item" data-id="' + esc(i.id) + '">🚫 신청 제한 · 현황 보기</button>' : i.allowed ? (t.cart ? '<button class="btn sm ghost" data-act="addcart" data-id="' + esc(i.id) + '">＋ ' + esc(L('btn.addCart')) + '</button>' : '') +
       '<button class="btn sm pri grow" data-act="item" data-id="' + esc(i.id) + '">' + esc(t.mode === 'hours' ? L('btn.detailHours') : L('btn.detail')) + '</button>'
