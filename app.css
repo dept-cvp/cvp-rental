@@ -303,3 +303,4 @@ input[type=date],input[type=time]{min-width:0}
 .eqmeasure .item{display:flex;flex-direction:column}
 #grid{grid-auto-rows:1fr}
 .item>.idesc.more{-webkit-mask-image:linear-gradient(to bottom,#000 72%,transparent);mask-image:linear-gradient(to bottom,#000 72%,transparent)}
+.row.wrapf>h1{white-space:nowrap;flex:1 0 auto;min-width:max-content}
