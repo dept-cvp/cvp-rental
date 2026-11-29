@@ -295,3 +295,7 @@ input[type=date],input[type=time]{min-width:0}
 .plx:hover,.plx:focus-visible{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}
 .picklist .pladd{width:100%}
 .accshort{font-weight:700}
+/* 품목 카드: 설명은 '오늘 대여 가능' 줄 바로 위(아래쪽)에 붙여서 모든 카드가 같은 모양 */
+.item>.idesc{margin-top:auto;padding-top:12px}
+.item>.idesc+.availbox{margin-top:0;padding-top:10px}
+.item>.idesc+.row.mt{margin-top:0}
