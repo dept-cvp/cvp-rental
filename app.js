@@ -203,6 +203,7 @@ function formHTML(defs, v) {
     else if (d.kind === 'select') inp = '<select name="' + d.k + '">' + d.options.map(o => '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
     else if (d.kind === 'days') inp = '<div class="checks">' + [1, 2, 3, 4, 5, 6, 7].map(n => '<label><input type="checkbox" name="' + d.k + '" value="' + n + '"' + ((val || []).map(Number).indexOf(n) >= 0 ? ' checked' : '') + '>' + DOWK[n] + '</label>').join('') + '</div>';
     else if (d.kind === 'multi') inp = d.options.length ? '<div class="checks">' + d.options.map(o => '<label><input type="checkbox" name="' + d.k + '" value="' + esc(o[0]) + '"' + ((val || []).indexOf(o[0]) >= 0 ? ' checked' : '') + '>' + esc(o[1]) + '</label>').join('') + '</div>' : '<div class="muted small">' + esc(d.empty || '선택할 항목이 없습니다.') + '</div>';
+    else if (d.kind === 'picklist') return pickListHTML(d, val || []);
     else inp = '<input name="' + d.k + '" type="' + ({ number: 'number', time: 'time', color: 'color', date: 'date', email: 'email', password: 'password' }[d.kind] || 'text') + '" value="' + esc(val) + '"' + (d.ph ? ' placeholder="' + esc(d.ph) + '"' : '') + (d.list ? ' list="dl_' + d.k + '"' : '') + (d.ro ? ' readonly' : '') + '>' + (d.list ? '<datalist id="dl_' + d.k + '">' + d.list.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' : '');
     return '<label class="f"><span>' + esc(d.label) + (d.req ? ' <b class="req">*</b>' : '') + '</span>' + inp + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</label>';
   }).join('');
@@ -214,15 +215,34 @@ function formRead(el, defs) {
     if (d.kind === 'yn') o[d.k] = !!(q[0] && q[0].checked);
     else if (d.kind === 'days') o[d.k] = q.filter(x => x.checked).map(x => Number(x.value));
     else if (d.kind === 'multi') o[d.k] = q.filter(x => x.checked).map(x => x.value);
+    else if (d.kind === 'picklist') o[d.k] = q.map(x => x.value);
     else o[d.k] = q[0] ? q[0].value.trim() : '';
   });
   return o;
+}
+// 고른 항목 목록: 칩(✕로 빼기) + 아래 목록에서 추가. options: [값, 이름, 묶음]
+function pickChip(k, id, name) { return '<span class="plchip" data-id="' + esc(id) + '"><input type="hidden" name="' + esc(k) + '" value="' + esc(id) + '">' + esc(name) + '<button type="button" class="plx" data-act="pldel" aria-label="' + esc(name) + ' 빼기">✕</button></span>'; }
+function pickListHTML(d, val) {
+  const nm = id => (d.options.find(o => o[0] === id) || [id, d.nameOf ? d.nameOf(id) : id])[1];
+  const groups = []; d.options.forEach(o => { const g = o[2] || ''; if (groups.indexOf(g) < 0) groups.push(g); });
+  const opt = o => '<option value="' + esc(o[0]) + '"' + (val.indexOf(o[0]) >= 0 ? ' disabled' : '') + '>' + esc(o[1]) + '</option>';
+  return '<div class="f picklist" data-k="' + esc(d.k) + '"><span class="lbl">' + esc(d.label) + '</span>' +
+    '<div class="plchips">' + val.map(id => pickChip(d.k, id, nm(id))).join('') + '<span class="plempty muted small"' + (val.length ? ' hidden' : '') + '>' + esc(d.emptySel || '아직 없습니다.') + '</span></div>' +
+    (d.options.length ? '<select class="pladd" aria-label="' + esc(d.label) + ' 추가"><option value="">＋ ' + esc(d.addText || '추가') + '…</option>' + groups.map(g => g ? '<optgroup label="' + esc(g) + '">' + d.options.filter(o => (o[2] || '') === g).map(opt).join('') + '</optgroup>' : d.options.filter(o => !o[2]).map(opt).join('')).join('') + '</select>' : '<div class="muted small">' + esc(d.empty || '고를 항목이 없습니다.') + '</div>') +
+    (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</div>';
+}
+function bindPickLists(root) {
+  $$('.picklist .pladd', root).forEach(sel => sel.onchange = () => {
+    const id = sel.value; if (!id) return; const box = sel.closest('.picklist'), o = sel.selectedOptions[0];
+    if (!$$('.plchip', box).some(c => c.dataset.id === id)) { $('.plchips', box).insertAdjacentHTML('beforeend', pickChip(box.dataset.k, id, o.textContent)); o.disabled = true; }
+    sel.value = ''; const e = $('.plempty', box); if (e) e.hidden = true;
+  });
 }
 function formModal(title, defs, values, opt) {
   opt = opt || {};
   const m = modal('<h2>' + esc(title) + '</h2>' + (opt.desc ? '<p class="muted small">' + esc(opt.desc) + '</p>' : '') + '<div id="mForm">' + formHTML(defs, values || {}) + '</div>' + (opt.extra || '') +
     '<div class="acts">' + (opt.onDelete ? '<button class="btn bad" id="mDel" style="margin-right:auto">삭제</button>' : '') + '<button class="btn ghost" id="mNo">닫기</button><button class="btn ' + (opt.okClass || 'pri') + '" id="mOk">' + esc(opt.okText || '저장') + '</button></div>');
-  $('#mNo', m.el).onclick = m.close;
+  $('#mNo', m.el).onclick = m.close; bindPickLists(m.el);
   if (opt.onDelete) $('#mDel', m.el).onclick = async () => { if (await confirmBox(opt.deleteMsg || '삭제하시겠습니까?', { danger: true, ok: '삭제' })) { try { await opt.onDelete(); toast('삭제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } } else formModal(title, defs, values, opt); };
   $('#mOk', m.el).onclick = async () => {
     const v = Object.assign({}, values || {}, formRead($('#mForm', m.el), defs));
@@ -562,8 +582,8 @@ function drawPick() {
           h += '<div class="line mt"><span class="grow">수량' + (it.maxPer ? ' <span class="muted small">(최대 ' + it.maxPer + '개)</span>' : '') + '</span>' + stepper('qty', it.id, p.qty, max, 1) + '</div>';
           const accs = it.accessories.map(itemById).filter(Boolean);
           if (accs.length) {
-            h += '<div class="small muted mt">부속 기자재 (선택)</div>';
-            accs.forEach(a => { const aa = c.avail[a.id] || 0; const am = Math.min(aa, a.maxPer || aa); const v = Math.min(p.acc[a.id] || 0, am); p.acc[a.id] = v; h += '<div class="line"><span class="grow">' + esc(a.name) + ' <span class="muted small">가용 ' + aa + '개</span></span>' + stepper('accq', a.id, v, am, 0) + '</div>'; });
+            h += '<div class="small muted mt">' + esc(L('acc.title', '추가 항목 (선택)')) + '</div>';
+            accs.forEach(a => { const aa = c.avail[a.id] || 0; const am = a.allowed === false ? 0 : Math.min(aa, a.maxPer || aa); const v = Math.min(p.acc[a.id] || 0, am); p.acc[a.id] = v; h += '<div class="line"><span class="grow">' + esc(a.name) + ' ' + accNote(a, aa) + '</span>' + stepper('accq', a.id, v, am, 0) + '</div>'; });
           }
         }
       }
@@ -639,7 +659,7 @@ function drawLines() {
     let h = '<div class="line"><div class="grow"><b>' + esc(it.name) + '</b>' + (av != null ? ' <span class="small ' + (av >= l.qty ? 'muted' : 'v r') + '">가용 ' + av + '개</span>' : '') + (it.maxPer ? '<div class="muted small">1인 최대 ' + it.maxPer + '개</div>' : '') + '</div>' +
       stepper('lqty', it.id, l.qty, max, 1) + (p.lines.length > 1 ? ' <button type="button" class="btn sm ghost" data-act="ldel" data-id="' + esc(it.id) + '" aria-label="빼기">✕</button>' : '') + '</div>';
     const accs = it.accessories.map(itemById).filter(Boolean);
-    if (accs.length) h += '<div class="acc"><div class="muted small">부속 기자재 (선택)</div>' + accs.map(a => { const aa = c && c.avail ? c.avail[a.id] : null; const v = (l.acc || {})[a.id] || 0; const am = Math.min(a.maxPer || 99, aa == null ? 99 : aa); return '<div class="line"><span class="grow small">' + esc(a.name) + (aa != null ? ' <span class="muted">가용 ' + aa + '</span>' : '') + '</span>' + stepper('lacc', it.id + '|' + a.id, v, Math.max(v, am), 0) + '</div>'; }).join('') + '</div>';
+    if (accs.length) h += '<div class="acc"><div class="muted small">' + esc(L('acc.title', '추가 항목 (선택)')) + '</div>' + accs.map(a => { const aa = c && c.avail ? c.avail[a.id] : null; const v = (l.acc || {})[a.id] || 0; const am = a.allowed === false ? 0 : Math.min(a.maxPer || 99, aa == null ? 99 : aa); return '<div class="line"><span class="grow small">' + esc(a.name) + ' ' + accNote(a, aa, accNeed(a.id) > (aa == null ? 1e9 : aa)) + '</span>' + stepper('lacc', it.id + '|' + a.id, v, Math.max(v, am), 0) + '</div>'; }).join('') + '</div>';
     return h;
   }).join('');
 }
@@ -662,17 +682,30 @@ const applyCheck = debounce(async () => {
     p.chk = c; drawLines(); drawChk();
   } catch (e) { box.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
 }, 350);
-function lineShortage() {
-  const p = V.p, c = p.chk; if (!c) return [];
-  const need = {}; p.lines.forEach(l => { need[l.id] = (need[l.id] || 0) + l.qty; Object.keys(l.acc || {}).forEach(a => { need[a] = (need[a] || 0) + (l.acc[a] || 0); }); });
-  return Object.keys(need).filter(id => need[id] > (c.avail[id] || 0)).map(id => (itemById(id) || {}).name + ' (필요 ' + need[id] + ' / 가용 ' + (c.avail[id] || 0) + ')');
+const ACC_SHORT = () => L('acc.short', '추가 항목 재고 부족');
+function accNote(a, aa, over) { // 추가 항목 옆 작은 표시: 권한 없음 / 재고 부족 / 가용 수량
+  if (a.allowed === false) return '<span class="v r small">' + esc(L('noperm')) + '</span>';
+  if (aa != null && (aa <= 0 || over)) return '<span class="v r small accshort">' + esc(ACC_SHORT()) + (aa > 0 ? ' (가용 ' + aa + '개)' : '') + '</span>';
+  return aa != null ? '<span class="muted small">가용 ' + aa + '개</span>' : '';
+}
+function accNeed(id) { return V.p.lines.reduce((n, l) => n + ((l.acc || {})[id] || 0), 0); }
+function lineShortage() { // 본품이 모자라면 main, 본품은 되는데 추가 항목까지 더해 모자라면 acc
+  const p = V.p, c = p.chk; if (!c) return { main: [], acc: [] };
+  const main = {}, acc = {}; p.lines.forEach(l => { main[l.id] = (main[l.id] || 0) + l.qty; Object.keys(l.acc || {}).forEach(a => { acc[a] = (acc[a] || 0) + (l.acc[a] || 0); }); });
+  const av = id => c.avail[id] || 0, nm = id => (itemById(id) || {}).name;
+  const ids = Array.from(new Set(Object.keys(main).concat(Object.keys(acc))));
+  return {
+    main: ids.filter(id => (main[id] || 0) > av(id)).map(id => nm(id) + ' (필요 ' + main[id] + ' / 가용 ' + av(id) + ')'),
+    acc: ids.filter(id => (main[id] || 0) <= av(id) && (main[id] || 0) + (acc[id] || 0) > av(id)).map(id => nm(id) + ' (가용 ' + Math.max(0, av(id) - (main[id] || 0)) + '개)'),
+  };
 }
 function drawChk() {
   const p = V.p, t = typeById(p.typeId), c = p.chk; if (!c || !$('#chk')) return;
   let h = '';
   c.rule.errors.forEach(x => { h += '<div class="alert bad">' + esc(x) + '</div>'; });
-  const short = lineShortage();
-  if (short.length) h += '<div class="alert bad">선택한 기간에 수량이 부족합니다: ' + esc(short.join(', ')) + '</div>';
+  const sh = lineShortage(), short = sh.main.concat(sh.acc);
+  if (sh.main.length) h += '<div class="alert bad">선택한 기간에 수량이 부족합니다: ' + esc(sh.main.join(', ')) + '</div>';
+  if (sh.acc.length) h += '<div class="alert bad">⚠️ ' + esc(ACC_SHORT()) + ': ' + esc(sh.acc.join(', ')) + '</div>';
   const over = catOver(t, p.lines);
   over.forEach(o => { h += '<div class="alert bad">' + esc(overMsg(t, o)) + (projOf(t) === '개인' && catLimits(t, '팀').some(l => l.cat === o.cat) ? '\n팀 프로젝트는 위에서 "팀 프로젝트"를 선택합니다.' : '') + '</div>'; });
   h += noticeBox(c.rule);
@@ -686,6 +719,7 @@ async function submitApply() {
   const r = applyRange();
   const val = id => ($('#' + id) ? $('#' + id).value.trim() : '');
   const team = projOf(t) === '팀';
+  const accShort = lineShortage().acc; if (accShort.length) { $('#subMsg').innerHTML = '<div class="alert bad">⚠️ ' + esc(ACC_SHORT()) + ': ' + esc(accShort.join(', ')) + '</div>'; return; }
   const skipF = f => team && TEAM_DUP_FIELD.test(f.label);
   const extra = {}; (B.fields || []).filter(f => f.typeId === t.id && !skipF(f)).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
   const payload = { typeId: t.id, items: p.lines.map(l => ({ id: l.id, qty: l.qty, acc: Object.keys(l.acc || {}).filter(a => l.acc[a] > 0).map(a => ({ id: a, qty: l.acc[a] })) })),
@@ -1272,8 +1306,8 @@ function editGroup(i) {
 }
 
 // ── 품목 ──
-function itemDefs(typeId) {
-  const accs = ADM.cfg.items.filter(i => i.accOnly && i.typeId === typeId);
+function itemDefs(typeId, selfId) {
+  const accs = ADM.cfg.items.filter(i => i.typeId === typeId && i.id !== selfId).sort((a, b) => (a.accOnly - b.accOnly) || String(a.category).localeCompare(String(b.category), 'ko'));
   return [
     { k: 'typeId', label: '대여 유형', kind: 'select', options: allTypes().map(t => [t.id, t.icon + ' ' + t.name]), req: true },
     { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set([].concat.apply([], allTypes().map(t => t.categories || [])).concat(ADM.cfg.items.map(i => i.category)).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈) 새 분류는 [메뉴·문구]의 분류(세부 항목)에서 추가할 수 있습니다.' },
@@ -1281,7 +1315,9 @@ function itemDefs(typeId) {
     { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '실습실·강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
     { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한이 없습니다. [권한] 메뉴에서 만듭니다.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있습니다. 여러 품목을 한꺼번에 정하려면 [권한] 메뉴를 사용합니다.' },
     { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 촬영기초 이수 + 촬영심화 수강', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
-    { k: 'accessories', label: '함께 고를 수 있는 부속품', kind: 'multi', options: accs.map(a => [a.id, a.name]), empty: '같은 유형의 "부속 전용" 품목을 먼저 만들면 여기서 고를 수 있습니다.' },
+    { k: 'accessories', label: '함께 고를 수 있는 품목', kind: 'picklist', options: accs.map(a => [a.id, a.name + (a.accOnly ? ' (부속 전용)' : ''), a.accOnly ? '부속 전용 품목' : (a.category || '분류 없음')]), nameOf: id => (ADM.cfg.items.find(i => i.id === id) || { name: id }).name,
+      addText: '품목 추가', emptySel: '아직 없습니다. 아래 목록에서 품목을 추가합니다.', empty: '같은 유형에 다른 품목이 없습니다.',
+      help: '이 품목을 신청할 때 함께 고를 수 있습니다. 학생이 고른 수량만큼 그 품목의 재고에서 빠지고, 재고가 모자라면 "' + '추가 항목 재고 부족' + '"이 뜹니다. ✕를 누르면 목록에서 뺍니다.' },
     { k: 'accOnly', label: '부속 전용 품목', kind: 'yn', on: '목록에는 숨기고 본품 신청 때만 선택 (배터리 등)' },
     { k: 'image', label: '사진 주소(선택)', ph: 'https://…' }, { k: 'enabled', label: '사용', kind: 'yn', on: '신청 화면에 보이기', def: true }, { k: 'order', label: '표시 순서', kind: 'number' },
   ];
@@ -1303,7 +1339,7 @@ function editItem(id) {
     '<div class="help" style="margin-top:2px">' + (it.reqTags.length ? '필요 권한 ' + esc(it.reqTags.join(' + ')) + '을(를) 모두 가진 학생입니다. 권한별로 학생을 엑셀·구글 시트 명단이나 한 명씩 추가할 수 있습니다.' : '필요 권한이 없어 명단의 모든 학생이 빌릴 수 있습니다. 정해진 학생만 빌리게 하려면 전용 권한을 만듭니다.') + '</div>' +
     '<div class="row wrapf mt">' + it.reqTags.map(g => '<button type="button" class="btn sm ghost" data-act="pgo" data-g="' + esc(g) + '">「' + esc(g) + '」 학생 관리 →</button>').join('') +
     '<button type="button" class="btn sm" data-act="pown" data-id="' + esc(id) + '">＋ 이 품목 전용 권한 만들기</button></div></div>' : '';
-  formModal(id ? '품목 수정' : '새 품목', itemDefs(v.typeId), v, {
+  formModal(id ? '품목 수정' : '새 품목', itemDefs(v.typeId, id), v, {
     extra: extra,
     onSave: async x => { await aapi('api_adminSaveItem', x); await loadCfg(); admItems(); },
     onDelete: id ? async () => { await aapi('api_adminDeleteItem', id); await loadCfg(); admItems(); } : null,
@@ -1707,6 +1743,12 @@ const ACT = {
     const obj = {}; ADM.cfg.labels.filter(l => l.group === el.dataset.g).forEach(l => { const inp = $('[data-lk="' + l.key + '"]'); obj[l.key] = inp.type === 'checkbox' ? (inp.checked ? 'Y' : 'N') : inp.value.trim(); });
     try { await aapi('api_adminSaveLabels', obj); await loadCfg(); toast('저장했습니다.', 'ok'); admMenu(); } catch (e) { toast(errMsg(e), 'bad'); }
   },
+  pldel: el => { // 고른 항목 목록에서 빼기
+    const chip = el.closest('.plchip'), box = el.closest('.picklist'); if (!chip || !box) return;
+    const id = chip.dataset.id; chip.remove();
+    const o = $$('.pladd option', box).find(x => x.value === id); if (o) o.disabled = false;
+    if (!$$('.plchip', box).length) { const e = $('.plempty', box); if (e) e.hidden = false; }
+  },
   addcat: async el => {
     if (verLt(ADM.cfg.version, '2.7.0')) { toast(needServerMsg('알 수 없는 요청'), 'bad'); return; }
     const inp = $$('[data-newcat]').find(x => x.dataset.newcat === el.dataset.t); const c = inp.value.trim();
@@ -1867,10 +1909,10 @@ function bellLabel() { const q = alertInWindow() ? '' : ' (쉬는 시간)'; retu
 async function refreshBell() { try { ADM.pushOn = await PUSH.isOn(); } catch (e) { ADM.pushOn = false; } const b = $('#bellBtn'); if (b) b.textContent = bellLabel(); }
 function verLt(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
 function serverOld() {
-  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.7.0')) return '';
+  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.8.0')) return '';
   return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')입니다. 최신 기능을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 진행합니다. [새 배포]는 주소가 바뀌므로 사용하지 않습니다.</div>';
 }
-function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.7.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
+function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.8.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
 
 // 설정 → 새 신청 알림 카드
 async function drawAlertCard() {
