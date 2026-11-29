@@ -211,6 +211,7 @@ function formHTML(defs, v) {
     else if (d.kind === 'days') inp = '<div class="checks">' + [1, 2, 3, 4, 5, 6, 7].map(n => '<label><input type="checkbox" name="' + d.k + '" value="' + n + '"' + ((val || []).map(Number).indexOf(n) >= 0 ? ' checked' : '') + '>' + DOWK[n] + '</label>').join('') + '</div>';
     else if (d.kind === 'multi') inp = d.options.length ? '<div class="checks">' + d.options.map(o => '<label><input type="checkbox" name="' + d.k + '" value="' + esc(o[0]) + '"' + ((val || []).indexOf(o[0]) >= 0 ? ' checked' : '') + '>' + esc(o[1]) + '</label>').join('') + '</div>' : '<div class="muted small">' + esc(d.empty || '선택할 항목이 없습니다.') + '</div>';
     else if (d.kind === 'picklist') return pickListHTML(d, val || []);
+    else if (d.kind === 'catpick') return catPickHTML(d, val || '');
     else inp = '<input name="' + d.k + '" type="' + ({ number: 'number', time: 'time', color: 'color', date: 'date', email: 'email', password: 'password' }[d.kind] || 'text') + '" value="' + esc(val) + '"' + (d.ph ? ' placeholder="' + esc(d.ph) + '"' : '') + (d.list ? ' list="dl_' + d.k + '"' : '') + (d.ro ? ' readonly' : '') + '>' + (d.list ? '<datalist id="dl_' + d.k + '">' + d.list.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' : '');
     return '<label class="f"><span>' + esc(d.label) + (d.req ? ' <b class="req">*</b>' : '') + '</span>' + inp + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</label>';
   }).join('');
@@ -223,6 +224,7 @@ function formRead(el, defs) {
     else if (d.kind === 'days') o[d.k] = q.filter(x => x.checked).map(x => Number(x.value));
     else if (d.kind === 'multi') o[d.k] = q.filter(x => x.checked).map(x => x.value);
     else if (d.kind === 'picklist') o[d.k] = q.map(x => x.value);
+    else if (d.kind === 'catpick') { const n = $('[data-catnew]', el); o[d.k] = q[0] && q[0].value === '__new' ? (n ? n.value.trim() : '') : (q[0] ? q[0].value : ''); }
     else o[d.k] = q[0] ? q[0].value.trim() : '';
   });
   return o;
@@ -238,6 +240,29 @@ function pickListHTML(d, val) {
     (d.options.length ? '<select class="pladd" aria-label="' + esc(d.label) + ' 추가"><option value="">＋ ' + esc(d.addText || '추가') + '…</option>' + groups.map(g => g ? '<optgroup label="' + esc(g) + '">' + d.options.filter(o => (o[2] || '') === g).map(opt).join('') + '</optgroup>' : d.options.filter(o => !o[2]).map(opt).join('')).join('') + '</select>' : '<div class="muted small">' + esc(d.empty || '고를 항목이 없습니다.') + '</div>') +
     (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</div>';
 }
+// 분류 선택: 고른 대여 유형의 분류(관리자가 정한 순서)를 자동으로 보여 줍니다. 목록에 없으면 새 분류를 직접 입력합니다.
+function catOptionsHTML(typeId, val) {
+  const t = allTypes().find(x => x.id === typeId);
+  const cats = catsOf(t, ADM.cfg.items.filter(i => i.typeId === typeId)); if (val && cats.indexOf(val) < 0) cats.push(val);
+  return '<option value="">' + (cats.length ? '(분류 선택)' : '(분류 없음)') + '</option>' + cats.map(c => '<option value="' + esc(c) + '"' + (c === val ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '<option value="__new">＋ 새 분류 직접 입력…</option>';
+}
+function catPickHTML(d, val) {
+  return '<div class="f catpick"><span class="lbl">' + esc(d.label) + '</span><select name="' + esc(d.k) + '" data-catpick aria-label="' + esc(d.label) + '">' + catOptionsHTML(d.typeId, val) + '</select>' +
+    '<input data-catnew maxlength="40" placeholder="새 분류 이름 (예: 맥 실습실)" aria-label="새 분류 이름" hidden>' + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</div>';
+}
+function bindCatPick(root) {
+  const sel = $('[data-catpick]', root); if (!sel) return;
+  const nw = $('[data-catnew]', root), ty = $('select[name=typeId]', root);
+  const sync = () => { nw.hidden = sel.value !== '__new'; if (!nw.hidden) nw.focus(); };
+  sel.addEventListener('change', sync);
+  if (ty) ty.addEventListener('change', () => { // 대여 유형을 바꾸면 그 유형의 분류로 바로 바뀝니다.
+    const cur = sel.value === '__new' ? '' : sel.value; const t = allTypes().find(x => x.id === ty.value);
+    const cats = catsOf(t, ADM.cfg.items.filter(i => i.typeId === ty.value));
+    sel.innerHTML = catOptionsHTML(ty.value, cats.indexOf(cur) >= 0 ? cur : (cats.length === 1 ? cats[0] : ''));
+    if (cats.indexOf(cur) < 0 && cats.length === 1) sel.value = cats[0];
+    sync();
+  });
+}
 function bindPickLists(root) {
   $$('.picklist .pladd', root).forEach(sel => sel.onchange = () => {
     const id = sel.value; if (!id) return; const box = sel.closest('.picklist'), o = sel.selectedOptions[0];
@@ -249,7 +274,7 @@ function formModal(title, defs, values, opt) {
   opt = opt || {};
   const m = modal('<h2>' + esc(title) + '</h2>' + (opt.desc ? '<p class="muted small">' + esc(opt.desc) + '</p>' : '') + '<div id="mForm">' + formHTML(defs, values || {}) + '</div>' + (opt.extra || '') +
     '<div class="acts">' + (opt.onDelete ? '<button class="btn bad" id="mDel" style="margin-right:auto">삭제</button>' : '') + '<button class="btn ghost" id="mNo">닫기</button><button class="btn ' + (opt.okClass || 'pri') + '" id="mOk">' + esc(opt.okText || '저장') + '</button></div>');
-  $('#mNo', m.el).onclick = m.close; bindPickLists(m.el);
+  $('#mNo', m.el).onclick = m.close; bindPickLists(m.el); bindCatPick(m.el);
   if (opt.onDelete) $('#mDel', m.el).onclick = async () => { if (await confirmBox(opt.deleteMsg || '삭제하시겠습니까?', { danger: true, ok: '삭제' })) { try { await opt.onDelete(); toast('삭제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } } else formModal(title, defs, values, opt); };
   $('#mOk', m.el).onclick = async () => {
     const v = Object.assign({}, values || {}, formRead($('#mForm', m.el), defs));
@@ -1349,7 +1374,7 @@ function itemDefs(typeId, selfId) {
   const accs = ADM.cfg.items.filter(i => i.typeId === typeId && i.id !== selfId).sort((a, b) => (a.accOnly ? 1 : 0) - (b.accOnly ? 1 : 0)); // 이미 분류 순서로 정렬되어 있음
   return [
     { k: 'typeId', label: '대여 유형', kind: 'select', options: allTypes().map(t => [t.id, t.icon + ' ' + t.name]), req: true },
-    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set([].concat.apply([], allTypes().map(t => t.categories || [])).concat(ADM.cfg.items.map(i => i.category)).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈) 새 분류는 [메뉴·문구]의 분류(세부 항목)에서 추가할 수 있습니다.' },
+    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', kind: 'catpick', typeId: typeId, help: '고른 대여 유형의 분류가 자동으로 나옵니다. 목록에 없으면 "＋ 새 분류 직접 입력"을 고릅니다. 분류 순서는 [메뉴·문구]의 분류(세부 항목)에서 바꿉니다.' },
     { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
     { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '실습실·강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
     { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한이 없습니다. [권한] 메뉴에서 만듭니다.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있습니다. 여러 품목을 한꺼번에 정하려면 [권한] 메뉴를 사용합니다.' },
@@ -1373,6 +1398,7 @@ function admItems() {
 }
 function editItem(id) {
   const it = ADM.cfg.items.find(i => i.id === id) || { typeId: ADM.itemType, enabled: true, total: 1, maxPer: 0, reqTags: [] };
+  if (!id && !it.category) { const cs = catsOf(allTypes().find(t => t.id === it.typeId), ADM.cfg.items.filter(i => i.typeId === it.typeId)); if (cs.length === 1) it.category = cs[0]; }
   const v = Object.assign({}, it, { reqTags: it.reqTags || [], accessories: it.accessories || [], eligText: it.eligText === (it.reqTags || []).join(' + ') ? '' : it.eligText });
   const n = id ? eligibleCount(it) : null;
   const extra = id ? '<div class="subbox"><b>👥 이 품목을 빌릴 수 있는 사람' + (n == null ? '' : ' ' + n + '명') + '</b>' + (ADM.users ? '<span class="small muted"> (교직원 ' + ADM.users.list.filter(u => u.active && u.kind === 'staff').length + '명 포함)</span>' : '') +
@@ -1395,6 +1421,7 @@ function editItem(id) {
     },
     onSave: async x => {
       const same = x.accSame; delete x.accSame;
+      if (/[,，:=]/.test(x.category || '')) throw new Error('분류 이름에는 쉼표(,)·콜론(:)·등호(=)를 쓸 수 없습니다.');
       if (x.accOnly && (x.accessories || []).length) throw new Error('부속 전용 품목은 학생 목록에 보이지 않아 "함께 고를 수 있는 품목"을 쓸 수 없습니다. "학생 목록에서 숨기기" 체크를 풀거나 목록을 비워야 합니다.');
       await aapi('api_adminSaveItem', x);
       if (same && !x.accOnly) for (const sb of itemSiblings(x)) await aapi('api_adminSaveItem', Object.assign({}, sb, { accessories: x.accessories.filter(a => a !== sb.id), eligText: sb.eligText === (sb.reqTags || []).join(' + ') ? '' : sb.eligText }));
