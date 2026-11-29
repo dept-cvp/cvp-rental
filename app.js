@@ -1306,6 +1306,7 @@ function editGroup(i) {
 }
 
 // ── 품목 ──
+function itemSiblings(x) { return ADM.cfg.items.filter(i => i.typeId === x.typeId && x.category && i.category === x.category && i.id !== x.id && !i.accOnly); }
 function itemDefs(typeId, selfId) {
   const accs = ADM.cfg.items.filter(i => i.typeId === typeId && i.id !== selfId).sort((a, b) => (a.accOnly - b.accOnly) || String(a.category).localeCompare(String(b.category), 'ko'));
   return [
@@ -1317,9 +1318,10 @@ function itemDefs(typeId, selfId) {
     { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 촬영기초 이수 + 촬영심화 수강', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
     { k: 'accessories', label: '함께 고를 수 있는 품목', kind: 'picklist', options: accs.map(a => [a.id, a.name + (a.accOnly ? ' (부속 전용)' : ''), a.accOnly ? '부속 전용 품목' : (a.category || '분류 없음')]), nameOf: id => (ADM.cfg.items.find(i => i.id === id) || { name: id }).name,
       addText: '품목 추가', emptySel: '아직 없습니다. 아래 목록에서 품목을 추가합니다.', empty: '같은 유형에 다른 품목이 없습니다.',
-      help: '이 품목을 신청할 때 함께 고를 수 있습니다. 학생이 고른 수량만큼 그 품목의 재고에서 빠지고, 재고가 모자라면 "' + '추가 항목 재고 부족' + '"이 뜹니다. ✕를 누르면 목록에서 뺍니다.' },
-    { k: 'accOnly', label: '부속 전용 품목', kind: 'yn', on: '목록에는 숨기고 본품 신청 때만 선택 (배터리 등)' },
-    { k: 'image', label: '사진 주소(선택)', ph: 'https://…' }, { k: 'enabled', label: '사용', kind: 'yn', on: '신청 화면에 보이기', def: true }, { k: 'order', label: '표시 순서', kind: 'number' },
+      help: '이 품목을 신청할 때 함께 고를 수 있습니다. 학생이 고른 수량만큼 그 품목의 재고에서 빠지고, 재고가 모자라면 "' + '추가 항목 재고 부족' + '"이 뜹니다. ✕를 누르면 목록에서 뺍니다. 품목마다 따로 정합니다.' },
+    { k: 'image', label: '사진 주소(선택)', ph: 'https://…' }, { k: 'enabled', label: '사용', kind: 'yn', on: '신청 화면에 보이기', def: true },
+    { k: 'accOnly', label: '학생 목록에서 숨기기 (부속 전용)', kind: 'yn', on: '목록에 보이지 않고, 다른 품목의 "함께 고를 수 있는 품목"으로만 빌릴 수 있음 (배터리 등)' },
+    { k: 'order', label: '표시 순서', kind: 'number' },
   ];
 }
 function admItems() {
@@ -1327,7 +1329,7 @@ function admItems() {
   const list = ADM.cfg.items.filter(i => i.typeId === tid);
   admBox('<div class="row wrapf"><div class="chips grow" style="margin:0">' + allTypes().map(t => '<button class="chip' + (t.id === tid ? ' on' : '') + '" data-act="aitype" data-id="' + esc(t.id) + '">' + esc(t.icon + ' ' + t.name) + '</button>').join('') + '</div><button class="btn pri" data-act="aitem" data-id="">＋ 품목 추가</button></div>' +
     '<div class="card mt scroll"><table class="tbl"><tr><th>이름</th><th>분류</th><th>수량</th><th>1인 최대</th><th>필요 권한</th><th>빌릴 수 있는 사람</th><th>상태</th></tr>' +
-    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute">부속</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td class="small">' + (eligibleCount(i) == null ? '<span class="muted">…</span>' : eligibleCount(i) + '명') + '</td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted">품목이 없습니다.</td></tr>') +
+    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute" title="학생 목록에서 숨김">부속 전용</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td class="small">' + (eligibleCount(i) == null ? '<span class="muted">…</span>' : eligibleCount(i) + '명') + '</td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted">품목이 없습니다.</td></tr>') +
     '</table></div><p class="help">행을 누르면 수정할 수 있습니다. 여러 개를 한꺼번에 고치려면 <a href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 "품목" 시트</a>에서 직접 편집해도 됩니다.</p>');
   if (!ADM.users || Date.now() - (ADM.usersAt || 0) > 60000) aapi('api_adminUsers').then(u => { setUsers(u); if (ADM.tab === 'items' && !$('#modal:not([hidden])')) admItems(); }).catch(() => { });
 }
@@ -1339,9 +1341,28 @@ function editItem(id) {
     '<div class="help" style="margin-top:2px">' + (it.reqTags.length ? '필요 권한 ' + esc(it.reqTags.join(' + ')) + '을(를) 모두 가진 학생입니다. 권한별로 학생을 엑셀·구글 시트 명단이나 한 명씩 추가할 수 있습니다.' : '필요 권한이 없어 명단의 모든 학생이 빌릴 수 있습니다. 정해진 학생만 빌리게 하려면 전용 권한을 만듭니다.') + '</div>' +
     '<div class="row wrapf mt">' + it.reqTags.map(g => '<button type="button" class="btn sm ghost" data-act="pgo" data-g="' + esc(g) + '">「' + esc(g) + '」 학생 관리 →</button>').join('') +
     '<button type="button" class="btn sm" data-act="pown" data-id="' + esc(id) + '">＋ 이 품목 전용 권한 만들기</button></div></div>' : '';
-  formModal(id ? '품목 수정' : '새 품목', itemDefs(v.typeId, id), v, {
+  const defs = itemDefs(v.typeId, id);
+  const sibs = id && !it.accOnly ? itemSiblings(it) : [];
+  if (sibs.length) defs.splice(defs.findIndex(d => d.k === 'accessories') + 1, 0, { k: 'accSame', label: '같은 분류에도 적용', kind: 'yn', on: '같은 분류(' + it.category + ')의 다른 품목 ' + sibs.length + '개(' + sibs.slice(0, 3).map(i => i.name).join(', ') + (sibs.length > 3 ? ' 등' : '') + ')에도 이 목록을 똑같이 적용' });
+  formModal(id ? '품목 수정' : '새 품목', defs, v, {
     extra: extra,
-    onSave: async x => { await aapi('api_adminSaveItem', x); await loadCfg(); admItems(); },
+    onOpen: m => {
+      const box = $('#mForm', m.el), cb = $('[name=accOnly]', box); if (!cb) return;
+      const warn = document.createElement('div'); cb.closest('label.f').insertAdjacentElement('afterend', warn);
+      const draw = () => {
+        const n = $$('[name=accessories]', box).length, refs = id ? ADM.cfg.items.filter(i => i.id !== id && (i.accessories || []).indexOf(id) >= 0).length : 0;
+        warn.innerHTML = cb.checked ? '<div class="alert warn small">⚠️ 체크하면 이 품목은 학생 기자재 목록에서 사라지고, 다른 품목의 추가 항목으로만 빌릴 수 있습니다.' + (n ? ' 지금 이 품목에 "함께 고를 수 있는 품목"이 ' + n + '개 있어 이대로는 저장할 수 없습니다.' : '') + (!refs ? ' 아직 이 품목을 추가 항목으로 둔 품목이 없습니다.' : '') + '</div>' : '';
+      };
+      cb.addEventListener('change', draw); box.addEventListener('click', () => setTimeout(draw)); $$('.pladd', box).forEach(x => x.addEventListener('change', () => setTimeout(draw))); draw();
+    },
+    onSave: async x => {
+      const same = x.accSame; delete x.accSame;
+      if (x.accOnly && (x.accessories || []).length) throw new Error('부속 전용 품목은 학생 목록에 보이지 않아 "함께 고를 수 있는 품목"을 쓸 수 없습니다. "학생 목록에서 숨기기" 체크를 풀거나 목록을 비워야 합니다.');
+      await aapi('api_adminSaveItem', x);
+      if (same && !x.accOnly) for (const sb of itemSiblings(x)) await aapi('api_adminSaveItem', Object.assign({}, sb, { accessories: x.accessories.filter(a => a !== sb.id), eligText: sb.eligText === (sb.reqTags || []).join(' + ') ? '' : sb.eligText }));
+      await loadCfg(); admItems();
+      if (same) setTimeout(() => toast('같은 분류의 다른 품목에도 함께 고를 수 있는 품목을 똑같이 적용했습니다.', 'ok', 5000), 50);
+    },
     onDelete: id ? async () => { await aapi('api_adminDeleteItem', id); await loadCfg(); admItems(); } : null,
   });
 }
