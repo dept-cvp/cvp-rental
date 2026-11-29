@@ -99,6 +99,11 @@ function drawProjCard(t) {
   (B.fields || []).filter(f => f.typeId === t.id && TEAM_DUP_FIELD.test(f.label)).forEach(f => { const el = $('#x_' + f.id); const w = el && el.closest('label'); if (w) w.style.display = team ? 'none' : ''; });
 }
 function overMsg(t, o) { return projOf(t) + ' 프로젝트는 ' + o.cat + ' 합계 최대 ' + o.max + '대입니다. 현재 ' + o.n + '대입니다.'; }
+function catsOf(t, items) { // 관리자가 정한 분류 순서를 따르고, 품목에만 적힌 분류는 뒤에 붙입니다.
+  const out = ((t && t.categories) || []).slice();
+  (items || []).forEach(i => { if (i.category && out.indexOf(i.category) < 0) out.push(i.category); });
+  return out;
+}
 function catTotals(lines) { const n = {}; lines.forEach(l => { const it = itemById(l.id); if (it) n[it.category] = (n[it.category] || 0) + (l.qty || 1); Object.keys(l.acc || {}).forEach(a => { const ai = itemById(a); if (ai && l.acc[a] > 0) n[ai.category] = (n[ai.category] || 0) + l.acc[a]; }); }); return n; }
 function catOver(t, lines) { const n = catTotals(lines); return catLimits(t, projOf(t)).filter(l => (n[l.cat] || 0) > l.max).map(l => ({ cat: l.cat, max: l.max, n: n[l.cat] })); }
 function catRoom(t, lines, itemId) { // 이 품목 줄의 수량을 얼마까지 올릴 수 있나 (분류 한도 기준)
@@ -216,15 +221,15 @@ function formRead(el, defs) {
 function formModal(title, defs, values, opt) {
   opt = opt || {};
   const m = modal('<h2>' + esc(title) + '</h2>' + (opt.desc ? '<p class="muted small">' + esc(opt.desc) + '</p>' : '') + '<div id="mForm">' + formHTML(defs, values || {}) + '</div>' + (opt.extra || '') +
-    '<div class="acts">' + (opt.onDelete ? '<button class="btn bad" id="mDel" style="margin-right:auto">삭제</button>' : '') + '<button class="btn ghost" id="mNo">닫기</button><button class="btn pri" id="mOk">저장</button></div>');
+    '<div class="acts">' + (opt.onDelete ? '<button class="btn bad" id="mDel" style="margin-right:auto">삭제</button>' : '') + '<button class="btn ghost" id="mNo">닫기</button><button class="btn ' + (opt.okClass || 'pri') + '" id="mOk">' + esc(opt.okText || '저장') + '</button></div>');
   $('#mNo', m.el).onclick = m.close;
   if (opt.onDelete) $('#mDel', m.el).onclick = async () => { if (await confirmBox(opt.deleteMsg || '삭제하시겠습니까?', { danger: true, ok: '삭제' })) { try { await opt.onDelete(); toast('삭제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } } else formModal(title, defs, values, opt); };
   $('#mOk', m.el).onclick = async () => {
     const v = Object.assign({}, values || {}, formRead($('#mForm', m.el), defs));
     const miss = defs.find(d => d.req && !String(v[d.k] || '').trim());
     if (miss) { toast('"' + miss.label + '"을(를) 입력해야 합니다.', 'bad'); return; }
-    const b = $('#mOk', m.el); b.disabled = true; b.textContent = '저장 중…';
-    try { await opt.onSave(v); m.close(); toast('저장했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); b.disabled = false; b.textContent = '저장'; }
+    const b = $('#mOk', m.el); b.disabled = true; b.textContent = (opt.okText || '저장') + ' 중…';
+    try { await opt.onSave(v); m.close(); if (opt.okToast !== '') toast(opt.okToast || '저장했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); b.disabled = false; b.textContent = opt.okText || '저장'; }
   };
   if (opt.onOpen) opt.onOpen(m);
   return m;
@@ -397,7 +402,7 @@ function viewList(p) {
   if (!t) { setApp('<div class="empty">등록된 대여 유형이 없습니다. 관리자 앱에서 유형을 추가해야 합니다.</div>'); return; }
   p.typeId = t.id;
   const all = B.items.filter(i => i.typeId === t.id && !i.accOnly);
-  const cats = Array.from(new Set(all.map(i => i.category).filter(Boolean)));
+  const cats = catsOf(t, all).filter(c => all.some(i => i.category === c));
   setApp('<h1>' + esc(t.icon) + ' ' + esc(t.name) + '</h1><p class="sub">' + esc(t.desc) + (t.desc ? ' · ' : '') + '전체 ' + all.length + '종' +
     (t.mode === 'days' ? ' · ' + esc(L('avail.today')) + ' ' + all.filter(i => i.availToday > 0 && i.allowed).length + '종' : '') + '</p>' + typeNotice(t) + projBar(t) +
     (cats.length > 1 ? '<div class="chips">' + [''].concat(cats).map(c => '<button class="chip' + ((p.cat || '') === c ? ' on' : '') + '" data-act="cat" data-cat="' + esc(c) + '">' + esc(c || '전체') + '</button>').join('') + '</div>' : '<div style="height:12px"></div>') +
@@ -925,7 +930,8 @@ async function loadAdmReq() {
     ADM.data = r; ADM.sel = new Set(); ADM.pending = r.counts['대기'];
     const stl = ['대기', '별도승인', '승인', '연체', '거절', '반납완료', '취소', '전체'];
     $('#stChips').innerHTML = stl.map(s => '<button class="chip' + (f.status === s ? ' on' : '') + '" data-act="afst" data-s="' + s + '">' + (s === '연체' ? '⚠️ ' : '') + esc(s === '별도승인' ? '⚠️ 별도 승인' : s === '연체' || s === '전체' ? s : stName(s)) + '<span class="dot">' + (r.counts[s] || 0) + '</span></button>').join('');
-    const cats = f.typeId ? Array.from(new Set(ADM.cfg.items.filter(i => i.typeId === f.typeId && !i.accOnly).map(i => i.category).filter(Boolean))) : [];
+    const fi = ADM.cfg.items.filter(i => i.typeId === f.typeId && !i.accOnly);
+    const cats = f.typeId ? catsOf(allTypes().find(t => t.id === f.typeId), fi).filter(c => fi.some(i => i.category === c)) : [];
     $('#catChips').innerHTML = cats.length > 1 ? [''].concat(cats).map(c => '<button class="chip' + (f.category === c ? ' on' : '') + '" data-act="afcat" data-c="' + esc(c) + '">' + esc(c || '전체 분류') + '</button>').join('') : '';
     drawAdmList();
   } catch (e) { if ($('#alist')) $('#alist').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
@@ -1270,7 +1276,7 @@ function itemDefs(typeId) {
   const accs = ADM.cfg.items.filter(i => i.accOnly && i.typeId === typeId);
   return [
     { k: 'typeId', label: '대여 유형', kind: 'select', options: allTypes().map(t => [t.id, t.icon + ' ' + t.name]), req: true },
-    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set(ADM.cfg.items.map(i => i.category).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈)' },
+    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', list: Array.from(new Set([].concat.apply([], allTypes().map(t => t.categories || [])).concat(ADM.cfg.items.map(i => i.category)).filter(Boolean))), help: '목록 위 분류 버튼으로 쓰입니다. (예: 카메라 바디, 렌즈) 새 분류는 [메뉴·문구]의 분류(세부 항목)에서 추가할 수 있습니다.' },
     { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
     { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '실습실·강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
     { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한이 없습니다. [권한] 메뉴에서 만듭니다.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있습니다. 여러 품목을 한꺼번에 정하려면 [권한] 메뉴를 사용합니다.' },
@@ -1380,14 +1386,15 @@ function admMenu() {
   const labelRow = l => '<div class="k">' + esc(l.desc) + '</div>' + (l.key.indexOf('show.') === 0
     ? '<label class="check" style="margin:0"><input type="checkbox" data-lk="' + esc(l.key) + '"' + (yes(l.value) ? ' checked' : '') + '><span>보이기</span></label>'
     : '<input data-lk="' + esc(l.key) + '" value="' + esc(l.value) + '" placeholder="' + esc(l.def) + '">');
-  const cats = T.map(t => { const cs = Array.from(new Set(C.items.filter(i => i.typeId === t.id && !i.accOnly).map(i => i.category).filter(Boolean))); return { t: t, cs: cs }; });
-  admBox('<div class="alert info">학생 앱에 보이는 메뉴 이름, 분류(세부 항목) 이름, 화면 문구를 여기서 바꿉니다. 저장하면 학생 앱을 다시 열 때 바로 반영됩니다. 칸을 비우면 기본 문구로 돌아갑니다.</div>' +
+  const cats = T.map(t => ({ t: t, cs: catsOf(t, C.items.filter(i => i.typeId === t.id && !i.accOnly)) }));
+  admBox('<div class="alert info">학생 앱에 보이는 메뉴 이름, 분류(세부 항목), 화면 문구를 여기서 바꿉니다. 저장하면 학생 앱을 다시 열 때 바로 반영됩니다. 칸을 비우면 기본 문구로 돌아갑니다.</div>' +
     '<div class="card mt"><h3>상단 메뉴 · 대여 유형</h3><div class="scroll"><table class="tbl"><tr><th>순서</th><th>아이콘</th><th>메뉴 이름</th><th>보이기</th></tr>' +
     T.map(t => '<tr><td style="width:70px"><input type="number" data-tt="order" data-id="' + esc(t.id) + '" value="' + esc(t.order) + '"></td><td style="width:70px"><input data-tt="icon" data-id="' + esc(t.id) + '" value="' + esc(t.icon) + '"></td><td><input data-tt="name" data-id="' + esc(t.id) + '" value="' + esc(t.name) + '"></td><td><input type="checkbox" data-tt="enabled" data-id="' + esc(t.id) + '"' + (t.enabled ? ' checked' : '') + ' aria-label="보이기"></td></tr>').join('') +
     '</table></div><div class="labelgrid mt">' + C.labels.filter(l => l.group === '메뉴').map(labelRow).join('') + '</div>' +
     '<div class="row mt"><button class="btn pri" data-act="savemenu">메뉴 저장</button><button class="btn ghost" data-act="atypenew" data-k="thing">＋ 새 메뉴(대여 유형) 만들기</button></div></div>' +
-    '<div class="card mt"><h3>분류(세부 항목) 이름</h3><p class="small muted" style="margin-top:0">목록 위 분류 버튼 이름입니다. 바꾸면 그 분류의 품목이 모두 함께 바뀝니다.</p>' +
-    cats.map(x => '<div class="mt"><b>' + esc(x.t.icon + ' ' + x.t.name) + '</b>' + (x.cs.length ? '<div class="labelgrid mt">' + x.cs.map(c => '<div class="k">' + esc(c) + ' (' + C.items.filter(i => i.typeId === x.t.id && i.category === c).length + '개)</div><div class="row"><input data-cat-t="' + esc(x.t.id) + '" data-cat-from="' + esc(c) + '" value="' + esc(c) + '"><button class="btn sm" data-act="rencat" data-t="' + esc(x.t.id) + '" data-c="' + esc(c) + '">바꾸기</button></div>').join('') + '</div>' : '<div class="muted small">분류가 없습니다.</div>') + '</div>').join('') + '</div>' +
+    '<div class="card mt" id="catCard"><h3>분류(세부 항목)</h3><p class="small muted" style="margin-top:0">목록 위 분류 버튼입니다. 이름을 바꾸면 그 분류의 품목도 함께 바뀝니다. 분류를 삭제하면 품목은 지우지 않고 고른 분류로 옮깁니다. 품목이 없는 분류는 학생 앱에 보이지 않습니다.</p>' +
+    cats.map(x => '<div class="mt catblock"><b>' + esc(x.t.icon + ' ' + x.t.name) + '</b>' + (x.cs.length ? '<div class="labelgrid mt">' + x.cs.map(c => '<div class="k">' + esc(c) + ' (' + C.items.filter(i => i.typeId === x.t.id && i.category === c).length + '개)</div><div class="row"><input data-cat-t="' + esc(x.t.id) + '" data-cat-from="' + esc(c) + '" value="' + esc(c) + '" aria-label="' + esc(c) + ' 이름"><button class="btn sm" data-act="rencat" data-t="' + esc(x.t.id) + '" data-c="' + esc(c) + '">바꾸기</button><button class="btn sm ghost bad-t" data-act="delcat" data-t="' + esc(x.t.id) + '" data-c="' + esc(c) + '">삭제</button></div>').join('') + '</div>' : '<div class="muted small mt">분류가 없습니다.</div>') +
+      '<div class="row mt catadd"><input data-newcat="' + esc(x.t.id) + '" maxlength="40" placeholder="새 분류 이름 (예: 짐벌)" aria-label="' + esc(x.t.name) + ' 새 분류 이름"><button class="btn sm pri" data-act="addcat" data-t="' + esc(x.t.id) + '">＋ 분류 추가</button></div></div>').join('') + '</div>' +
     groupsOrder.filter(g => g !== '메뉴').map(g => '<div class="card mt"><h3>' + esc(g) + ' 문구</h3><div class="labelgrid">' + C.labels.filter(l => l.group === g).map(labelRow).join('') + '</div><button class="btn pri mt" data-act="savelabels" data-g="' + esc(g) + '">저장</button></div>').join(''));
 }
 
@@ -1700,6 +1707,28 @@ const ACT = {
     const obj = {}; ADM.cfg.labels.filter(l => l.group === el.dataset.g).forEach(l => { const inp = $('[data-lk="' + l.key + '"]'); obj[l.key] = inp.type === 'checkbox' ? (inp.checked ? 'Y' : 'N') : inp.value.trim(); });
     try { await aapi('api_adminSaveLabels', obj); await loadCfg(); toast('저장했습니다.', 'ok'); admMenu(); } catch (e) { toast(errMsg(e), 'bad'); }
   },
+  addcat: async el => {
+    if (verLt(ADM.cfg.version, '2.7.0')) { toast(needServerMsg('알 수 없는 요청'), 'bad'); return; }
+    const inp = $$('[data-newcat]').find(x => x.dataset.newcat === el.dataset.t); const c = inp.value.trim();
+    if (!c) { toast('추가할 분류 이름을 입력해야 합니다.', 'bad'); inp.focus(); return; }
+    if (/[,，:=]/.test(c)) { toast('분류 이름에는 쉼표(,)·콜론(:)·등호(=)를 쓸 수 없습니다.', 'bad'); return; }
+    el.disabled = true;
+    try { await aapi('api_adminAddCategory', el.dataset.t, c); toast('「' + c + '」 분류를 추가했습니다. [품목] 탭에서 이 분류에 품목을 넣을 수 있습니다.', 'ok', 5000); await loadCfg(); admMenu(); const cc = $('#catCard'); if (cc) cc.scrollIntoView({ block: 'start' }); } catch (e) { toast(errMsg(e), 'bad'); el.disabled = false; }
+  },
+  delcat: async el => {
+    if (verLt(ADM.cfg.version, '2.7.0')) { toast(needServerMsg('알 수 없는 요청'), 'bad'); return; }
+    const tid = el.dataset.t, c = el.dataset.c, t = allTypes().find(x => x.id === tid);
+    const n = ADM.cfg.items.filter(i => i.typeId === tid && i.category === c).length;
+    const done = async moveTo => { const r = await aapi('api_adminDeleteCategory', tid, c, moveTo); await loadCfg(); admMenu(); toast('「' + c + '」 분류를 삭제했습니다.' + (r.moved ? ' 품목 ' + r.moved + '개는 ' + (moveTo ? '「' + moveTo + '」' : '분류 없음') + '(으)로 옮겼습니다.' : ''), 'ok', 5000); };
+    if (!n) { if (await confirmBox('「' + c + '」 분류를 삭제하시겠습니까?', { danger: true, ok: '삭제' })) { try { await done(''); } catch (e) { toast(errMsg(e), 'bad'); } } return; }
+    const others = catsOf(t, ADM.cfg.items.filter(i => i.typeId === tid && !i.accOnly)).filter(x => x !== c);
+    const lim = [t.soloCatMax, t.teamCatMax].some(v => new RegExp('(^|,)\\s*' + c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*[:=]').test(v || ''));
+    formModal('분류 삭제 — ' + c, [{ k: 'moveTo', label: '이 분류의 품목 ' + n + '개를 옮길 분류', kind: 'select', options: others.map(o => [o, o]).concat([['', '(분류 없음)']]) }], { moveTo: others[0] || '' }, {
+      desc: '품목은 지우지 않고 고른 분류로 옮깁니다.' + (lim ? ' 이 분류에 걸린 프로젝트 합계 한도는 옮길 분류에 한도가 없으면 그 분류로 넘어갑니다.' : ''),
+      okText: '삭제', okToast: '', okClass: 'bad',
+      onSave: async v => { await done(v.moveTo || ''); },
+    });
+  },
   rencat: async el => {
     const inp = $$('[data-cat-t]').find(x => x.dataset.catT === el.dataset.t && x.dataset.catFrom === el.dataset.c); const to = inp.value.trim();
     if (!to || to === el.dataset.c) return;
@@ -1838,10 +1867,10 @@ function bellLabel() { const q = alertInWindow() ? '' : ' (쉬는 시간)'; retu
 async function refreshBell() { try { ADM.pushOn = await PUSH.isOn(); } catch (e) { ADM.pushOn = false; } const b = $('#bellBtn'); if (b) b.textContent = bellLabel(); }
 function verLt(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
 function serverOld() {
-  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.6.0')) return '';
+  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.7.0')) return '';
   return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')입니다. 최신 기능을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 진행합니다. [새 배포]는 주소가 바뀌므로 사용하지 않습니다.</div>';
 }
-function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.6.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
+function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.7.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
 
 // 설정 → 새 신청 알림 카드
 async function drawAlertCard() {

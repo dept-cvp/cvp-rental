@@ -284,3 +284,7 @@ img,video{max-width:100%}
 .row>.grow,.row>.f,.row>input{min-width:0}
 input[type=date],input[type=time]{min-width:0}
 .line>.grow{min-width:0;overflow-wrap:anywhere}
+/* 분류(세부 항목) 추가·삭제 */
+.btn.bad-t{color:var(--bad,#ff6b6b)}
+.catadd input{flex:1;min-width:0}
+.catblock+.catblock{border-top:1px solid var(--line);padding-top:14px}
