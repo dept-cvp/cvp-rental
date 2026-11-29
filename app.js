@@ -213,7 +213,7 @@ function formHTML(defs, v) {
     else if (d.kind === 'picklist') return pickListHTML(d, val || []);
     else if (d.kind === 'catpick') return catPickHTML(d, val || '');
     else inp = '<input name="' + d.k + '" type="' + ({ number: 'number', time: 'time', color: 'color', date: 'date', email: 'email', password: 'password' }[d.kind] || 'text') + '" value="' + esc(val) + '"' + (d.ph ? ' placeholder="' + esc(d.ph) + '"' : '') + (d.list ? ' list="dl_' + d.k + '"' : '') + (d.ro ? ' readonly' : '') + '>' + (d.list ? '<datalist id="dl_' + d.k + '">' + d.list.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' : '');
-    return '<label class="f"><span>' + esc(d.label) + (d.req ? ' <b class="req">*</b>' : '') + '</span>' + inp + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</label>';
+    return '<label class="f"' + (d.only ? ' data-only="' + d.only + '"' : '') + '><span>' + esc(d.label) + (d.req ? ' <b class="req">*</b>' : '') + '</span>' + inp + (d.help ? '<div class="help">' + esc(d.help) + '</div>' : '') + '</label>';
   }).join('');
 }
 function formRead(el, defs) {
@@ -523,6 +523,27 @@ function addCart(id) {
 }
 
 /* ═════════ 품목 상세 (달력) ═════════ */
+// 시간 예약(실습 · 강의실): 하루 중 사용 가능 시각, 자정 넘김(다음 날) 종료
+function hmMin(v) { const m = String(v || '').match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; }
+function minHm(n) { return pad(Math.floor(n / 60)) + ':' + pad(n % 60); }
+function hmList(from, to, step) { const a = []; for (let m = hmMin(from); m <= hmMin(to); m += (step || 30)) a.push(minHm(m)); return a; }
+function hourWin(t) { return t.useFrom ? { f: t.useFrom, to: t.useTo || '24:00', night: !!t.overnight, until: t.overnightUntil || '09:00' } : { f: '07:00', to: '22:00', night: false, until: '' }; } // useFrom이 없으면 예전 서버
+function hourStartOpts(t, sel) {
+  const w = hourWin(t), list = hmList(w.f, minHm(Math.max(hmMin(w.f), hmMin(w.to) - 30)));
+  let h = list.map(v => '<option' + (v === sel ? ' selected' : '') + '>' + v + '</option>').join('');
+  if (sel && list.indexOf(sel) < 0) h = '<option selected>' + esc(sel) + '</option>' + h;
+  return h;
+}
+function hourEndOpts(t, sel) {
+  const w = hourWin(t), o = (v, l) => '<option value="' + v + '"' + (v === sel ? ' selected' : '') + '>' + l + '</option>';
+  let h = hmList(minHm(hmMin(w.f) + 30), w.to).map(v => o(v, v === '24:00' ? '24:00 (자정)' : v)).join('');
+  if (w.night) h += '<optgroup label="자정 넘김 — 다음 날">' + hmList('00:30', w.until).map(v => o('+' + v, '다음 날 ' + v)).join('') + '</optgroup>';
+  if (sel && h.indexOf('value="' + sel + '"') < 0) h = o(esc(sel), esc(sel.replace(/^\+/, '다음 날 '))) + h;
+  return h;
+}
+function hourEnd(k, v) { v = String(v || ''); if (v[0] === '+') return keyAdd(k, 1) + 'T' + v.slice(1); if (v === '24:00') return keyAdd(k, 1) + 'T00:00'; return k + 'T' + v; }
+function hourEndSel(k, end) { if (!end) return ''; const d = end.slice(0, 10), hm = end.slice(11, 16); if (d === k || !k) return hm; if (d === keyAdd(k, 1)) return hm === '00:00' ? '24:00' : '+' + hm; return hm; }
+function hourHelp(t) { const w = hourWin(t); return '<div class="help">사용 가능 시간: ' + w.f + ' ~ ' + w.to + '.' + (w.night ? ' 자정을 넘기려면 종료에서 "다음 날"을 고릅니다(다음 날 ' + w.until + '까지).' : '') + '</div>'; }
 function viewItem(p) {
   const it = itemById(p.itemId); if (!it) { go('list'); return; }
   const t = typeById(it.typeId);
@@ -565,7 +586,7 @@ function drawCal() {
     const info = map[k]; const off = k < earliest || !it.allowed;
     let val = '';
     if (info && k >= earliest) {
-      if (t.mode === 'hours') { const n = (info.bookings || []).length; val = n ? '<span class="v y">예약 ' + n + '</span>' : '<span class="v g">비어있음</span>'; }
+      if (t.mode === 'hours') { const bk = info.bookings || [], c = bk.filter(b => b.block).length, n = bk.length - c; val = n ? '<span class="v y">예약 ' + n + '</span>' : c ? '<span class="v c">수업 ' + c + '</span>' : '<span class="v g">비어있음</span>'; }
       else { const c = info.avail <= 0 ? 'r' : (info.avail / Math.max(1, info.total) < .35 ? 'y' : 'g'); val = '<span class="v ' + c + '">' + info.avail + '개</span>'; }
     } else if (!info && k >= earliest) val = '<span class="muted">·</span>';
     const cls = ['d', off ? 'off' : '', k === B.today ? 'today' : '', (s && k >= s && k <= e) ? (k === s || k === p.e ? 'sel' : 'inr') : ''].join(' ');
@@ -595,7 +616,7 @@ function pickDay(k) {
 function pickRange() {
   const p = V.p, t = typeById(itemById(p.itemId).typeId);
   if (!p.s) return null;
-  if (t.mode === 'hours') return { start: p.s + 'T' + p.sh, end: p.s + 'T' + p.eh };
+  if (t.mode === 'hours') return { start: p.s + 'T' + p.sh, end: hourEnd(p.s, p.eh) };
   if (!p.e) return null;
   return { start: p.s + 'T' + p.sh, end: p.e + 'T' + p.eh };
 }
@@ -622,7 +643,7 @@ function drawPick() {
       h += '<div class="big" style="font-size:20px">' + fmtK(p.s) + '</div>';
       const bk = info ? (info.bookings || []) : [];
       h += '<div class="mt small muted">이날 예약·수업</div>' + (bk.length ? '<ul class="tl">' + bk.map(b => '<li>' + esc(b.from) + ' ~ ' + esc(b.to) + ' · ' + (b.block ? '📚 ' : '') + esc(b.who) + (b.block ? '' : ' <span class="pill ' + (ST_CLS[b.status] || 'mute') + '">' + esc(stName(b.status)) + '</span>') + '</li>').join('') + '</ul>' : '<div class="alert ok">예약이 없습니다. 원하는 시간을 선택합니다.</div>');
-      h += '<div class="row mt"><label class="f grow" style="margin:0"><span>시작</span><select id="sh">' + timeOpts(p.sh) + '</select></label><label class="f grow" style="margin:0"><span>종료</span><select id="eh">' + timeOpts(p.eh) + '</select></label></div>';
+      h += '<div class="row mt"><label class="f grow" style="margin:0"><span>시작</span><select id="sh">' + hourStartOpts(t, p.sh) + '</select></label><label class="f grow" style="margin:0"><span>종료</span><select id="eh">' + hourEndOpts(t, p.eh) + '</select></label></div>' + hourHelp(t);
     }
   } else {
     h += '<h3>📅 대여 기간</h3><div class="row"><label class="f grow" style="margin:0"><span>대여 시작</span><div class="muted">' + (p.s ? fmtK(p.s) : '날짜 선택') + '</div><select id="sh" class="mt" ' + (p.s ? '' : 'disabled') + '>' + timeOpts(p.sh) + '</select></label>' +
@@ -683,14 +704,14 @@ function viewApply(p) {
   p.lines = (p.lines || []).filter(l => itemById(l.id) && itemById(l.id).allowed);
   if (!p.lines.length) { go('list', { typeId: t.id }); return; }
   const sd = p.start ? p.start.slice(0, 10) : '', st = p.start ? p.start.slice(11, 16) : t.defaultStart;
-  const ed = p.end ? p.end.slice(0, 10) : '', et = p.end ? p.end.slice(11, 16) : t.defaultEnd;
+  const ed = p.end ? p.end.slice(0, 10) : '', et = p.end ? (t.mode === 'hours' ? hourEndSel(sd, p.end) : p.end.slice(11, 16)) : t.defaultEnd;
   const flds = (B.fields || []).filter(f => f.typeId === t.id);
   setApp('<h1>📝 ' + esc(t.name) + ' 신청서</h1><p class="sub">* 표시는 필수 항목입니다.</p>' + typeNotice(t) +
     '<form id="af" novalidate>' + (t.projectKinds ? '<div class="card mt" id="projCard"></div>' : '') + '<div class="two mt"><div class="stack">' +
     '<div class="card"><h3>신청 품목</h3><div id="lines"></div></div>' +
     '<div class="card"><h3>' + (t.mode === 'hours' ? '사용 날짜·시간' : '대여 기간') + '</h3>' +
     (t.mode === 'hours'
-      ? '<label class="f"><span>날짜 <b class="req">*</b></span><input type="date" id="sd" min="' + esc(t.earliest) + '" value="' + esc(sd) + '"></label><div class="row"><label class="f grow"><span>시작</span><select id="st">' + timeOpts(st) + '</select></label><label class="f grow"><span>종료</span><select id="et">' + timeOpts(et) + '</select></label></div>'
+      ? '<label class="f"><span>날짜 <b class="req">*</b></span><input type="date" id="sd" min="' + esc(t.earliest) + '" value="' + esc(sd) + '"></label><div class="row"><label class="f grow"><span>시작</span><select id="st">' + hourStartOpts(t, st) + '</select></label><label class="f grow"><span>종료</span><select id="et">' + hourEndOpts(t, et) + '</select></label></div>' + hourHelp(t)
       : '<div class="row"><label class="f grow"><span>대여 시작 <b class="req">*</b></span><input type="date" id="sd" min="' + esc(t.earliest) + '" value="' + esc(sd) + '"></label><label class="f" style="width:110px"><span>시각</span><select id="st">' + timeOpts(st) + '</select></label></div>' +
         '<div class="row"><label class="f grow"><span>반납 예정 <b class="req">*</b></span><input type="date" id="ed" min="' + esc(t.earliest) + '" value="' + esc(ed) + '"></label><label class="f" style="width:110px"><span>시각</span><select id="et">' + timeOpts(et) + '</select></label></div>') +
     '<div class="help">가장 빠른 시작일: ' + fmtK(t.earliest) + '</div><div id="chk"></div></div>' +
@@ -731,7 +752,7 @@ function applyRange() {
   const sd = $('#sd') && $('#sd').value, st = $('#st') && $('#st').value, et = $('#et') && $('#et').value;
   const ed = t.mode === 'hours' ? sd : ($('#ed') && $('#ed').value);
   if (!sd || !ed) return null;
-  return { start: sd + 'T' + st, end: ed + 'T' + et };
+  return { start: sd + 'T' + st, end: t.mode === 'hours' ? hourEnd(sd, et) : ed + 'T' + et };
 }
 const applyCheck = debounce(async () => {
   const p = V.p; if (V.view !== 'apply') return;
@@ -961,12 +982,13 @@ function mdLite(s) {
 function ruleSummary(t) {
   const r = [];
   if (t.applyMsg) r.push(t.applyMsg);
-  if (t.leadDays > 0) r.push('평일 기준 최소 ' + t.leadDays + '일 전까지 신청');
-  if (t.noWeekendStart) r.push('시작일은 주말·공휴일 불가');
+  if (t.leadDays > 0) r.push((t.leadCal ? (t.mode === 'hours' ? '사용일' : '시작일') + ' ' : '평일 기준 ') + '최소 ' + t.leadDays + '일 전까지 신청');
+  if (t.noWeekendStart) r.push(t.mode === 'hours' ? '주말·공휴일에는 사용 불가' : '시작일은 주말·공휴일 불가');
+  if (t.mode === 'hours') { const w = hourWin(t); if (!t.noWeekendStart) r.push('주말·공휴일에도 사용 가능'); r.push('사용 가능 시간 ' + w.f + ' ~ ' + w.to + (w.night ? ', 자정을 넘겨 다음 날 ' + w.until + '까지 사용 가능' : '')); }
   if (t.weekendRule) r.push('주말을 끼면 "금요일 반출 · 월요일 반납"');
   if (t.maxDays > 0) r.push('최대 대여 평일 ' + t.maxDays + '일 (초과 시 사전 승인 필요)');
   if (t.cart) r.push('여러 품목을 ' + L('nav.cart') + '에 담아 한 번에 신청 가능');
-  if (t.mode === 'hours') r.push('하루 안의 시간 단위 예약, 같은 시간대 중복 불가');
+  if (t.mode === 'hours') r.push('수업 시간과 다른 예약이 있는 시간은 신청 불가');
   return r;
 }
 function viewGuide() {
@@ -992,7 +1014,7 @@ async function loadCfg() {
   B = { today: c.today, holidays: c.holidays, types: c.types, items: c.items, settings: { appName: c.appName, accentColor: c.accentColor, orgName: (c.settings.find(s => s.key === 'orgName') || {}).value }, labels: c.labelMap };
   LB = c.labelMap; applyTheme();
 }
-const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['perm', '🔐 권한'], ['restrict', '🚫 신청 제한 사용자 등록'], ['items', '📦 품목'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
+const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['perm', '🔐 권한'], ['restrict', '🚫 신청 제한 사용자 등록'], ['items', '📦 품목'], ['classes', '📚 수업 시간표'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
 async function viewAdmin() {
   if (!ADM.token) { viewAdminLogin(); return; }
   V.view = 'admin';
@@ -1002,7 +1024,7 @@ async function viewAdmin() {
     if (!ADM.cfg || ADM.tab !== 'req') await loadCfg();
     const so = $('#srvOld'); if (so) so.innerHTML = serverOld();
     refreshBell();
-    ({ req: admReq, users: admUsers, perm: admPerm, restrict: admRestrict, items: admItems, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
+    ({ req: admReq, users: admUsers, perm: admPerm, restrict: admRestrict, items: admItems, classes: admClasses, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
   } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); }
 }
 function admBox(h) { const el = $('#adm'); if (el) el.innerHTML = h; }
@@ -1443,21 +1465,26 @@ function typeDefs() {
     { k: 'cart', label: '신청함', kind: 'yn', on: '여러 품목을 담아 한 번에 신청' },
     { k: 'applyDays', label: '신청 받는 요일', kind: 'days', help: '아무것도 고르지 않으면 매일 신청 가능' },
     { k: 'applyFrom', label: '신청 시작 시각', kind: 'time', help: '비우면 제한 없음' }, { k: 'applyTo', label: '신청 마감 시각', kind: 'time' },
-    { k: 'leadDays', label: '최소 며칠 전 신청(평일 기준)', kind: 'number', def: 0 },
-    { k: 'noWeekendStart', label: '시작일 제한', kind: 'yn', on: '주말·공휴일 시작 금지' },
-    { k: 'stdNights', label: '기본 대여 기간 (박)', kind: 'number', def: 2, help: '예: 2 → 2박 3일. 이보다 긴 신청은 "별도 승인 필요 신청"으로 접수되고, 관리자가 승인·조건부 승인·반려를 정합니다. 0이면 제한 없음. (시간 예약 방식에는 해당 없음)' },
+    { k: 'leadDays', label: '최소 며칠 전 신청', kind: 'number', def: 0, help: '0이면 당일 신청도 가능' },
+    { k: 'leadCal', label: '며칠 전 세는 방법', kind: 'yn', on: '달력 기준 — 주말·공휴일도 셉니다 (끄면 평일만 셉니다)', help: '예: 1일 전 + 달력 기준이면 금요일에 신청해 토요일에 쓸 수 있습니다.' },
+    { k: 'noWeekendStart', label: '주말·공휴일 제한', kind: 'yn', on: '주말·공휴일에 시작(사용) 금지', help: '시간 예약(실습 · 강의실)은 끄면 주말·공휴일에도 쓸 수 있습니다. 신청 받는 요일과는 따로 정합니다.' },
+    { k: 'useFrom', label: '사용 가능 시작 시각', kind: 'select', only: 'hours', options: hmList('00:00', '23:30').map(v => [v, v]), help: '이 시각부터 사용을 시작할 수 있습니다.' },
+    { k: 'useTo', label: '사용 가능 종료 시각', kind: 'select', only: 'hours', options: hmList('00:30', '24:00').map(v => [v, v === '24:00' ? '24:00 (자정)' : v]), help: '00:00 ~ 24:00이면 시간 제한이 없습니다. 야간 사용을 막으려면 예: 22:00' },
+    { k: 'overnight', label: '자정 넘김 사용 (밤샘)', kind: 'yn', only: 'hours', on: '자정을 넘겨 다음 날까지 쓸 수 있게 하기' },
+    { k: 'overnightUntil', label: '자정 넘김 — 다음 날 최대 종료 시각', kind: 'select', only: 'hours', options: hmList('01:00', '12:00').map(v => [v, '다음 날 ' + v]) },
+    { k: 'stdNights', label: '기본 대여 기간 (박)', kind: 'number', def: 2, only: 'days', help: '예: 2 → 2박 3일. 이보다 긴 신청은 "별도 승인 필요 신청"으로 접수되고, 관리자가 승인·조건부 승인·반려를 정합니다. 0이면 제한 없음. (시간 예약 방식에는 해당 없음)' },
     { k: 'projectKinds', label: '개인·팀 프로젝트 구분', kind: 'yn', on: '신청할 때 개인 프로젝트 / 팀 프로젝트를 고르게 하기' },
     { k: 'soloCatMax', label: '개인 프로젝트 분류별 합계 한도', ph: '비우면 품목별 1인 최대만 적용 (예: 카메라 바디:1)', help: '"분류:최대" 형식, 여러 개는 쉼표로. 품목별 1인 최대(예: FX3 1대)는 언제나 함께 적용됩니다.' },
     { k: 'teamCatMax', label: '팀 프로젝트 분류별 합계 한도', ph: '예: 카메라 바디:3', help: '예: "카메라 바디:3" → FX3·A7M4·Z90 등을 합쳐 3대까지 (FX3는 1인 최대 1대 그대로). 분류 이름을 바꾸면 여기도 함께 바뀝니다.' },
-    { k: 'maxDays', label: '최대 대여 일수(평일 기준)', kind: 'number', def: 0, help: '0이면 제한 없음. 넘으면 별도 승인 필요 신청으로 접수됩니다.' },
-    { k: 'weekendRule', label: '주말 규칙', kind: 'yn', on: '금요일 반출은 일반 신청 — 당일 반납이 아니면 "월요일 오전 반납 필수" 안내 (그 밖에 주말을 끼면 별도 승인 필요)', help: '월요일이 휴일이면 다음 평일 오전 반납으로 안내합니다. 안내 문구는 [메뉴·문구]에서 바꿀 수 있습니다.' },
+    { k: 'maxDays', label: '최대 대여 일수(평일 기준)', kind: 'number', def: 0, only: 'days', help: '0이면 제한 없음. 넘으면 별도 승인 필요 신청으로 접수됩니다.' },
+    { k: 'weekendRule', label: '주말 규칙', kind: 'yn', only: 'days', on: '금요일 반출은 일반 신청 — 당일 반납이 아니면 "월요일 오전 반납 필수" 안내 (그 밖에 주말을 끼면 별도 승인 필요)', help: '월요일이 휴일이면 다음 평일 오전 반납으로 안내합니다. 안내 문구는 [메뉴·문구]에서 바꿀 수 있습니다.' },
     { k: 'defaultStart', label: '기본 시작 시각', kind: 'time', def: '09:00' }, { k: 'defaultEnd', label: '기본 종료(반납) 시각', kind: 'time', def: '18:00' },
     { k: 'enabled', label: '사용', kind: 'yn', on: '앱 메뉴에 보이기', def: true }, { k: 'order', label: '메뉴 순서', kind: 'number' },
   ];
 }
 const TYPE_PRESETS = {
   thing: { icon: '📦', mode: 'days', cart: true, applyDays: [1, 2, 3, 4, 5], leadDays: 1, noWeekendStart: true, enabled: true, defaultStart: '09:00', defaultEnd: '18:00' },
-  space: { icon: '🚪', mode: 'hours', cart: false, applyDays: [], leadDays: 1, enabled: true, defaultStart: '10:00', defaultEnd: '12:00' },
+  space: { icon: '🚪', mode: 'hours', cart: false, applyDays: [1, 2, 3, 4, 5], leadDays: 1, leadCal: true, enabled: true, defaultStart: '10:00', defaultEnd: '12:00', useFrom: '00:00', useTo: '24:00', overnight: true, overnightUntil: '09:00' },
   long: { icon: '🔐', mode: 'days', cart: false, applyDays: [], leadDays: 0, enabled: true, defaultStart: '09:00', defaultEnd: '18:00' },
 };
 function admTypes() {
@@ -1475,13 +1502,15 @@ function admTypes() {
     '<div class="card mt"><h3>🇰🇷 대한민국 공휴일 자동 연동</h3><p class="small muted" style="margin-top:0">구글 "대한민국의 휴일" 캘린더에서 공휴일·설날·추석·대체공휴일·선거일을 매주 가져옵니다. 해가 바뀌어도 계속 이어지고, 앞으로 약 14개월치가 늘 들어 있습니다. 학교 휴업일·개교기념일은 스프레드시트 "공휴일" 시트에 직접 적으면 그대로 남습니다.</p>' +
       '<div class="kv" style="grid-template-columns:130px 1fr"><span>자동 가져오기</span><span>' + (yes((ADM.cfg.settings.find(x => x.key === 'holidayAuto') || {}).value) ? '<span class="pill ok">켜짐</span>' : '<span class="pill mute">꺼짐</span> (설정에서 켜기)') + '</span><span>마지막 가져온 때</span><span>' + (ADM.cfg.holidaySync ? (ADM.cfg.holidaySync.ok ? esc(ADM.cfg.holidaySync.at) + ' · ' + ADM.cfg.holidaySync.found + '일 확인' : '<span class="pill bad">실패</span> ' + esc(ADM.cfg.holidaySync.at) + ' · ' + esc(ADM.cfg.holidaySync.error || '')) : '아직 없음') + '</span><span>등록된 휴일</span><span>' + C.holidays + '일 (최근~1년 후)</span></div>' +
       '<button class="btn sm pri mt" data-act="holsync">지금 가져오기</button></div>' +
-    '<div class="card mt"><h3>📄 시트에서 직접 관리하는 목록</h3><div class="kv" style="grid-template-columns:110px 1fr"><span>공휴일</span><span>' + C.holidays + '일 — 신청 불가일·시작 금지일 계산에 쓰입니다. 대한민국 공휴일은 자동으로 들어오고, 학교 휴업일만 직접 추가합니다.</span><span>정기일정</span><span>' + C.blocks + '개 — 실습 · 강의실 수업 시간표처럼 매주 반복해서 막을 시간 (품목ID·요일·시작·종료).</span></div><a class="btn sm mt" href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 열기</a></div>' +
+    '<div class="card mt"><h3>📄 시트에서 직접 관리하는 목록</h3><div class="kv" style="grid-template-columns:110px 1fr"><span>공휴일</span><span>' + C.holidays + '일 — 신청 불가일·시작 금지일 계산에 쓰입니다. 대한민국 공휴일은 자동으로 들어오고, 학교 휴업일만 직접 추가합니다.</span><span>정기일정</span><span>' + C.blocks + '개 — 실습 · 강의실 수업 시간표. [📚 수업 시간표] 탭에서 추가·수정합니다.</span></div><a class="btn sm mt" href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 열기</a></div>' +
     '<div class="card mt"><h3>👩‍💻 코드로 기능 넣기</h3><p class="small muted" style="margin:0">Apps Script의 Code.gs 맨 아래 <b>사용자 확장 영역</b>의 onRequestCreated_, onStatusChanged_ 함수에 코드를 넣으면 신청·상태 변경 때마다 실행됩니다.</p></div>');
 }
 function editType(id, preset) {
   const t = id ? Object.assign({}, allTypes().find(x => x.id === id)) : Object.assign({}, TYPE_PRESETS[preset] || TYPE_PRESETS.thing);
+  if (t.mode === 'hours' && !t.useFrom) Object.assign(t, { useFrom: '00:00', useTo: '24:00', overnightUntil: '09:00' });
   formModal(id ? '유형 설정 — ' + t.name : '새 대여 유형', typeDefs(), t, {
     desc: id ? '' : '저장하면 학생 앱 메뉴에 바로 나타납니다. 이어서 품목과 신청서 항목을 추가합니다.',
+    onOpen: m => { const sel = $('select[name=mode]', m.el); const sync = () => $$('[data-only]', m.el).forEach(x => { x.hidden = x.dataset.only !== sel.value; }); sel.addEventListener('change', sync); sync(); },
     onSave: async x => { const r = await aapi('api_adminSaveType', x); await loadCfg(); if (!id) ADM.itemType = r.id; ADM.tab === 'menu' ? admMenu() : admTypes(); },
     onDelete: id ? async () => { await aapi('api_adminDeleteType', id); await loadCfg(); admTypes(); } : null,
   });
@@ -1794,6 +1823,24 @@ const ACT = {
   ujoined: el => { ADM.uf.joined = el.dataset.v; drawUsers(); },
   ukind: el => { ADM.uf.kind = el.dataset.v; drawUsers(); },
   ugroup: el => { ADM.uf.group = el.dataset.g; drawUsers(); },
+  cadd: () => editClass(''),
+  cedit: el => editClass(el.dataset.id),
+  croom: el => { ADM.cf.room = el.dataset.id; ADM.csel = new Set(); drawClasses(); },
+  cshow: el => { ADM.cf.show = el.dataset.v; ADM.csel = new Set(); drawClasses(); },
+  csel: el => { el.checked ? ADM.csel.add(el.dataset.id) : ADM.csel.delete(el.dataset.id); cSelSync(); const a = $('[data-act=call]'); if (a) a.checked = $$('[data-act=csel]').every(c => c.checked); },
+  call: el => { $$('[data-act=csel]').forEach(c => { c.checked = el.checked; el.checked ? ADM.csel.add(c.dataset.id) : ADM.csel.delete(c.dataset.id); }); cSelSync(); },
+  cperiod: () => {
+    const ids = Array.from(ADM.csel); if (!ids.length) return;
+    formModal('적용 기간 바꾸기 — ' + ids.length + '개', classDefs(false).filter(d => /^valid/.test(d.k)), {}, {
+      desc: '새 학기에 같은 시간표를 그대로 쓸 때 적용 기간만 한꺼번에 바꿉니다. 비우면 기간 제한이 없어집니다.', okToast: '',
+      onSave: async x => { const r = await aapi('api_adminSetBlockPeriod', ids, x.validFrom, x.validTo); toast(r.updated + '개의 적용 기간을 바꿨습니다.', 'ok'); await admClasses(); classConflicts(r.conflicts); },
+    });
+  },
+  cdel: async () => {
+    const ids = Array.from(ADM.csel); if (!ids.length) return;
+    if (!(await confirmBox(ids.length + '개의 수업 시간을 삭제하시겠습니까?', { danger: true, ok: '삭제' }))) return;
+    try { const r = await aapi('api_adminDeleteBlocks', ids); toast(r.deleted + '개를 삭제했습니다.', 'ok'); await admClasses(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
   usel: el => { el.checked ? ADM.usel.add(el.dataset.id) : ADM.usel.delete(el.dataset.id); drawUBulk(); },
   uselall: el => { $$('[data-act=usel]').forEach(c => { c.checked = el.checked; el.checked ? ADM.usel.add(c.dataset.id) : ADM.usel.delete(c.dataset.id); }); drawUBulk(); },
   uselnone: () => { ADM.usel = new Set(); drawUsers(); },
@@ -2004,10 +2051,10 @@ function bellLabel() { const q = alertInWindow() ? '' : ' (쉬는 시간)'; retu
 async function refreshBell() { try { ADM.pushOn = await PUSH.isOn(); } catch (e) { ADM.pushOn = false; } const b = $('#bellBtn'); if (b) b.textContent = bellLabel(); }
 function verLt(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
 function serverOld() {
-  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.9.0')) return '';
+  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.10.0')) return '';
   return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')입니다. 최신 기능을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 진행합니다. [새 배포]는 주소가 바뀌므로 사용하지 않습니다.</div>';
 }
-function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.9.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
+function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.10.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
 
 // 설정 → 새 신청 알림 카드
 async function drawAlertCard() {
@@ -2045,6 +2092,84 @@ async function drawAlertCard() {
 // ── 신청 제한 사용자 등록 ──
 function korDate(k) { const p = String(k || '').split('-'); return p.length === 3 ? p[0] + '년 ' + p[1] + '월 ' + p[2] + '일' : ''; }
 const R_STATE = { '진행 중': 'bad', '예정': 'warn', '만료': 'mute', '해제': 'info' };
+// ── 수업 시간표 (실습 · 강의실) ──
+function roomItems() { const hs = allTypes().filter(t => t.mode === 'hours').map(t => t.id); return sortByCat(ADM.cfg.items.filter(i => hs.indexOf(i.typeId) >= 0 && !i.accOnly), allTypes()); }
+const C_STATE = { '적용 중': 'ok', '예정': 'info', '종료': 'mute' };
+async function admClasses() {
+  admBox('<div class="loading"><div class="spin"></div>불러오는 중…</div>');
+  try { ADM.cls = await aapi('api_adminBlocks'); } catch (e) { admBox('<div class="alert bad">' + esc(needServerMsg(errMsg(e))) + '</div>'); return; }
+  ADM.cf = ADM.cf || { room: '', show: 'active' }; ADM.csel = new Set();
+  drawClasses();
+}
+function drawClasses() {
+  const f = ADM.cf, C = ADM.cls, rooms = roomItems(), sel = ADM.csel;
+  if (f.room && !rooms.some(r => r.id === f.room) && !C.list.some(b => b.itemId === f.room)) f.room = '';
+  const act = b => b.state !== '종료';
+  const list = C.list.filter(b => (!f.room || b.itemId === f.room) && (f.show === 'all' || (f.show === 'active' ? act(b) : !act(b))));
+  const cnt = id => C.list.filter(b => (!id || b.itemId === id) && act(b)).length;
+  const days = b => b.dows.map(d => DOWK[d]).join('·');
+  let week = '';
+  if (f.room) {
+    const cur = C.list.filter(b => b.itemId === f.room && b.state === '적용 중');
+    week = '<div class="card mt"><h3 style="margin-top:0">🗓️ ' + esc((rooms.find(r => r.id === f.room) || {}).name || '') + ' — 지금 적용 중인 수업</h3><div class="wkwrap"><div class="wk">' + [1, 2, 3, 4, 5, 6, 7].map(d => {
+      const xs = cur.filter(b => b.dows.indexOf(d) >= 0).sort((a, b) => a.from < b.from ? -1 : 1);
+      return '<div class="wkd"><b class="' + (d === 7 ? 'sun' : d === 6 ? 'sat' : '') + '">' + DOWK[d] + '</b>' + (xs.length ? xs.map(b => '<div class="wkc"><span>' + esc(b.from) + '~' + esc(b.to) + '</span>' + esc(b.title) + '</div>').join('') : '<div class="muted small">수업 없음</div>') + '</div>';
+    }).join('') + '</div></div></div>';
+  }
+  admBox('<div class="alert info">수업 시간표에 넣은 시간에는 학생이 그 실습 · 강의실을 예약할 수 없습니다. 학생 예약 화면에는 "📚 수업명"으로 보입니다. 적용 기간(학기)을 정해 두면 기간이 끝난 뒤 자동으로 풀립니다.</div>' +
+    (rooms.length ? '' : '<div class="alert warn mt">시간 예약 방식의 품목(실습 · 강의실)이 없습니다. [📦 품목]에서 먼저 추가합니다.</div>') +
+    '<div class="chips mt">' + [['', '전체 실습 · 강의실']].concat(rooms.map(r => [r.id, r.name])).map(x => '<button class="chip' + (f.room === x[0] ? ' on' : '') + '" data-act="croom" data-id="' + esc(x[0]) + '">' + esc(x[1]) + ' <span class="dot">' + cnt(x[0]) + '</span></button>').join('') + '</div>' +
+    week +
+    '<div class="card mt"><div class="row wrapf"><h3 class="grow" style="margin:0">📚 수업 시간 ' + list.length + '개</h3>' +
+      '<div class="segment">' + [['active', '적용 중·예정'], ['past', '끝난 학기'], ['all', '전체']].map(x => '<button class="' + (f.show === x[0] ? 'on' : '') + '" data-act="cshow" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>' +
+      '<button class="btn sm pri" data-act="cadd"' + (rooms.length ? '' : ' disabled') + '>＋ 수업 시간 추가</button></div>' +
+      (list.length ? '<div class="row wrapf mt" id="cBulk"><label class="check" style="margin:0"><input type="checkbox" data-act="call"' + (list.every(b => sel.has(b.id)) ? ' checked' : '') + '><span>전체 선택</span></label><span class="muted small grow" id="cSelN"></span>' +
+        '<button class="btn sm ghost" data-act="cperiod">적용 기간 바꾸기</button><button class="btn sm bad" data-act="cdel">삭제</button></div>' +
+        '<table class="tbl mt">' + list.map(b => '<tr class="' + (act(b) ? '' : 'off') + '"><td style="width:28px"><input type="checkbox" data-act="csel" data-id="' + esc(b.id) + '"' + (sel.has(b.id) ? ' checked' : '') + ' aria-label="' + esc(b.title) + ' 선택"></td>' +
+          '<td><b>' + esc(b.title) + '</b> <span class="pill ' + (C_STATE[b.state] || 'mute') + '">' + esc(b.state) + '</span>' + (b.ok ? '' : ' <span class="pill bad">확인 필요</span>') +
+          '<div class="small">' + esc(b.itemName) + ' · <b>' + esc(days(b)) + '</b> ' + esc(b.from) + ' ~ ' + esc(b.to) + '</div>' +
+          '<div class="small muted">적용 기간: ' + (b.validFrom || b.validTo ? esc(b.validFrom || '처음부터') + ' ~ ' + esc(b.validTo || '계속') : '제한 없음') + '</div></td>' +
+          '<td style="width:64px;text-align:right"><button class="btn sm ghost" data-act="cedit" data-id="' + esc(b.id) + '">수정</button></td></tr>').join('') + '</table>'
+        : '<div class="muted small mt">' + (f.show === 'active' ? '등록된 수업 시간이 없습니다. [＋ 수업 시간 추가]로 넣습니다.' : '기록이 없습니다.') + '</div>') +
+    '</div>');
+  cSelSync();
+}
+function cSelSync() { const n = ADM.csel.size, el = $('#cSelN'); if (el) el.textContent = n ? n + '개 선택' : '체크하면 적용 기간을 한꺼번에 바꾸거나 지울 수 있습니다.'; $$('#cBulk [data-act=cperiod], #cBulk [data-act=cdel]').forEach(b => { b.disabled = !n; }); }
+function classDefs(isNew) {
+  const rooms = roomItems().map(r => [r.id, r.name]);
+  return [
+    isNew ? { k: 'itemIds', label: '실습 · 강의실', kind: 'multi', options: rooms, req: true, help: '여러 곳을 고르면 같은 수업 시간이 곳마다 들어갑니다.' }
+      : { k: 'itemId', label: '실습 · 강의실', kind: 'select', options: rooms },
+    { k: 'title', label: '수업명', req: true, ph: '예) 영상편집실습 (2학년 A반)', help: '학생 예약 화면에 "📚 수업명"으로 보입니다.' },
+    { k: 'dows', label: '요일', kind: 'days', req: true },
+    { k: 'from', label: '시작 시각', kind: 'select', options: hmList('06:00', '23:50', 10).map(v => [v, v]) },
+    { k: 'to', label: '끝나는 시각', kind: 'select', options: hmList('06:10', '24:00', 10).map(v => [v, v === '24:00' ? '24:00 (자정)' : v]) },
+    { k: 'validFrom', label: '적용 시작일', kind: 'date', help: '학기 첫날. 비우면 바로 적용합니다.' },
+    { k: 'validTo', label: '적용 종료일', kind: 'date', help: '학기 마지막 날. 비우면 계속 적용합니다.' },
+  ];
+}
+function editClass(id) {
+  const b = id ? ADM.cls.list.find(x => x.id === id) : null, last = ADM.cLast || {};
+  const v = b ? Object.assign({}, b) : { itemIds: ADM.cf.room ? [ADM.cf.room] : [], dows: [], from: '09:00', to: '11:50', validFrom: last.validFrom || '', validTo: last.validTo || '' };
+  formModal(b ? '수업 시간 수정' : '수업 시간 추가', classDefs(!b), v, {
+    okToast: '',
+    onSave: async x => {
+      if (x.to <= x.from) throw new Error('끝나는 시각은 시작 시각보다 늦어야 합니다.');
+      const r = await aapi('api_adminSaveBlock', Object.assign(b ? { id: b.id } : {}, x));
+      ADM.cLast = { validFrom: x.validFrom, validTo: x.validTo };
+      toast(b ? '수업 시간을 고쳤습니다.' : '수업 시간을 ' + r.ids.length + '개 넣었습니다.', 'ok');
+      await admClasses(); classConflicts(r.conflicts);
+    },
+    onDelete: b ? async () => { await aapi('api_adminDeleteBlocks', [b.id]); await admClasses(); } : null, deleteMsg: '이 수업 시간을 삭제하시겠습니까?',
+  });
+}
+function classConflicts(cs) {
+  if (!cs || !cs.length) return;
+  const m = modal('<h2>⚠️ 겹치는 예약이 있습니다</h2><p class="muted small">이 수업 시간과 겹치는 승인·대기 중 예약입니다. 예약은 그대로 남아 있으니 [📋 신청 관리]에서 확인하고, 필요하면 학생에게 연락합니다.</p><table class="tbl">' +
+    cs.map(c => '<tr><td><b>' + esc(c.reqId) + '</b> <span class="pill ' + (ST_CLS[c.status] || 'mute') + '">' + esc(stName(c.status)) + '</span><div class="small">' + esc(c.name) + ' (' + esc(c.studentId) + ') · ' + esc(c.room) + ' · ' + esc(c.period) + '</div><div class="small muted">겹치는 수업: ' + esc(c.title) + '</div></td></tr>').join('') +
+    '</table><div class="acts"><button class="btn pri" id="ccOk">확인</button></div>');
+  $('#ccOk', m.el).onclick = m.close;
+}
 async function admRestrict() {
   admBox('<div class="loading"><div class="spin"></div>불러오는 중…</div>');
   try {

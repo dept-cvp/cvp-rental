@@ -1,6 +1,6 @@
 /* 대여 앱 서비스워커: 빠른 실행(화면 파일 보관)과 푸시 알림 표시 */
 importScripts('config.js');
-const VERSION = 'rental-v2.9.4';
+const VERSION = 'rental-v2.10.0';
 const SHELL = ['./', 'index.html', 'admin.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'manifest-admin.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/admin-192.png', 'icons/admin-apple-touch-icon.png', 'icons/badge-96.png',
   'icons/favicon-48.png', 'icons/admin-favicon-48.png', 'vendor/qrcode.min.js'];
