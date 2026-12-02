@@ -1001,7 +1001,7 @@ function ruleSummary(t) {
   if (t.leadDays > 0) r.push((t.leadCal ? (t.mode === 'hours' ? '사용일' : '시작일') + ' ' : '평일 기준 ') + '최소 ' + t.leadDays + '일 전까지 신청');
   if (t.noWeekendStart) r.push(t.mode === 'hours' ? '주말·공휴일에는 사용 불가' : '시작일은 주말·공휴일 불가');
   if (t.mode === 'hours') { const w = hourWin(t); if (!t.noWeekendStart) r.push('주말·공휴일에도 사용 가능'); r.push('사용 가능 시간 ' + w.f + ' ~ ' + w.to + (w.night ? ', 자정을 넘겨 다음 날 ' + w.until + '까지 사용 가능' : '')); }
-  if (t.weekendRule) r.push('주말을 끼면 "금요일 반출 · 월요일 반납"');
+  if (t.weekendRule && t.mode !== 'hours') r.push('주말을 끼면 "금요일 반출 · 월요일 반납"');
   if (t.maxDays > 0) r.push('최대 대여 평일 ' + t.maxDays + '일 (초과 시 사전 승인 필요)');
   if (t.cart) r.push('여러 품목을 ' + L('nav.cart') + '에 담아 한 번에 신청 가능');
   if (t.mode === 'hours') r.push('수업 시간과 다른 예약이 있는 시간은 신청 불가');
@@ -2428,7 +2428,7 @@ function adminPhotoBlock(x) {
   const ps = x.photos || []; if (!ps.length) return '';
   const by = {}; ps.forEach(p => { (by[p.stage] = by[p.stage] || []).push(p); });
   return '<div class="aphotos">' + Object.keys(by).map(st => '<div class="phgroup"><div class="small"><b>📷 ' + esc(st) + ' 사진 ' + by[st].length + '장</b></div><div class="thumbs">' +
-    by[st].map(p => '<button type="button" class="thumb" data-act="aphotos" data-ids="' + esc(p.id) + '" data-t="' + esc(st + ' 사진 · ' + p.at) + '"><img data-pid="' + esc(p.id) + '" alt="' + esc(st) + ' 사진"' + (ADM.thumbs && ADM.thumbs[p.id] ? ' src="' + ADM.thumbs[p.id] + '"' : '') + '><span class="tat">' + esc(p.at.slice(5)) + '</span><span class="tby">' + esc(p.byKind === '관리자' ? '관리자 ' + p.by : p.by) + '</span></button>').join('') + '</div></div>').join('') + '</div>';
+    by[st].map(p => '<button type="button" class="pthumb" data-act="aphotos" data-ids="' + esc(p.id) + '" data-t="' + esc(st + ' 사진 · ' + p.at) + '"><img data-pid="' + esc(p.id) + '" alt="' + esc(st) + ' 사진"' + (ADM.thumbs && ADM.thumbs[p.id] ? ' src="' + ADM.thumbs[p.id] + '"' : '') + '><span class="tat">' + esc(p.at.slice(5)) + '</span><span class="tby">' + esc(p.byKind === '관리자' ? '관리자 ' + p.by : p.by) + '</span></button>').join('') + '</div></div>').join('') + '</div>';
 }
 async function loadAdmThumbs() { // 화면에 보이는 신청 카드의 작은 사진을 한 번에 불러옵니다.
   ADM.thumbs = ADM.thumbs || {};
