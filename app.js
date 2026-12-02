@@ -10,7 +10,7 @@ const IS_MOBILE = IS_IOS || IS_ANDROID;
 const IN_APP = /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\/|everytimeApp|DaumApps/i.test(UA);
 const IOS_SAFARI = IS_IOS && !IN_APP && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(UA);
 const STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
-const ST_CLS = { '대기': 'warn', '승인': 'ok', '거절': 'bad', '반납완료': 'info', '취소': 'mute' };
+const ST_CLS = { '대기': 'warn', '승인': 'ok', '대여중': 'ok', '거절': 'bad', '반납완료': 'info', '취소': 'mute' };
 const DOWK = ['', '월', '화', '수', '목', '금', '토', '일'];
 
 let B = null;                      // 서버에서 받은 앱 정보
@@ -30,7 +30,7 @@ const pad = n => String(n).padStart(2, '0');
 const yes = v => v === true || /^(y|yes|true|1|on)$/i.test(String(v == null ? '' : v));
 const L = (k, d) => (LB && LB[k] != null && String(LB[k]) !== '') ? String(LB[k]) : (d !== undefined ? d : k);
 const stName = s => L('st.' + s, s);
-const stLabel = r => (r.status === '승인' && r.condition) ? L('st.조건부', '조건부 승인') : stName(r.status);
+const stLabel = r => (r.status === '승인' && r.condition) ? L('st.조건부', '조건부 승인') : (r.statusName && (r.status === '대여중' || r.status === '반납완료')) ? r.statusName : stName(r.status);
 const SPECIAL_T = () => L('special.title', '별도 승인 필요');
 const SPECIAL_D = () => L('special.desc', '기본 대여 기간을 넘는 신청은 관리자의 별도 승인이 필요합니다. 결과(승인·조건부 승인·반려)는 알림으로 안내합니다.');
 function specialModal(rule) {
@@ -51,7 +51,7 @@ function teamComplete(d) { return !!(d && d.name && d.leadId && d.leadName && te
 function pjReady() { if (!ME || PJ.sid !== ME.studentId) return false; return PJ.kind === '개인' || (PJ.kind === '팀' && teamComplete(PJ.team) && leaderOk(PJ.team)); }
 function projOf(t) { return t && t.projectKinds ? (PJ.kind === '팀' ? '팀' : '개인') : ''; }
 function needProj(view, p) { // 프로젝트 구분이 필요한 화면인데 아직 고르지 않았으면 그 유형을 돌려줍니다.
-  if (MODE !== 'user' || !ME || !B || pjReady()) return null;
+  if (MODE !== 'user' || !ME || !B || pjReady() || ME.kind === 'guest') return null;
   let t = null;
   if (view === 'list') t = typeById(p.typeId) || (B.types || [])[0];
   else if (view === 'apply') t = typeById(p.typeId);
@@ -113,6 +113,15 @@ function sortByCat(items, types) {
 }
 function catTotals(lines) { const n = {}; lines.forEach(l => { const it = itemById(l.id); if (it) n[it.category] = (n[it.category] || 0) + (l.qty || 1); Object.keys(l.acc || {}).forEach(a => { const ai = itemById(a); if (ai && l.acc[a] > 0) n[ai.category] = (n[ai.category] || 0) + l.acc[a]; }); }); return n; }
 function catOver(t, lines) { const n = catTotals(lines); return catLimits(t, projOf(t)).filter(l => (n[l.cat] || 0) > l.max).map(l => ({ cat: l.cat, max: l.max, n: n[l.cat] })); }
+function qtyOverMsgs(t, lines) { // 허가된 수량(1인 최대·분류 합계 한도)을 넘는 내용
+  const out = [];
+  (lines || []).forEach(l => { const it = itemById(l.id); if (!it) return;
+    if (it.maxPer && l.qty > it.maxPer) out.push(it.name + ' 1인 최대 ' + it.maxPer + '개 (신청 ' + l.qty + '개)');
+    Object.keys(l.acc || {}).forEach(a => { const ai = itemById(a); const q = (l.acc || {})[a] || 0; if (ai && ai.maxPer && q > ai.maxPer) out.push(ai.name + ' 최대 ' + ai.maxPer + '개 (신청 ' + q + '개)'); }); });
+  catOver(t, lines).forEach(o => out.push(overMsg(t, o)));
+  return out;
+}
+const PROOF_NOTE = '허가된 수량을 넘는 신청은 별도 승인 신청으로 접수되며, 허가를 받은 증빙 사진이 필요합니다.';
 function catRoom(t, lines, itemId) { // 이 품목 줄의 수량을 얼마까지 올릴 수 있나 (분류 한도 기준)
   const it = itemById(itemId); const lim = catLimits(t, projOf(t)).find(l => l.cat === it.category); if (!lim) return 99;
   const others = lines.filter(l => l.id !== itemId); return Math.max(0, lim.max - (catTotals(others)[it.category] || 0));
@@ -145,7 +154,7 @@ function uapi(fn, ...args) {
   return rpc(fn, U.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { userSignedOut(); throw new Error('로그인이 만료되었습니다. 다시 로그인 바랍니다.'); } throw e; });
 }
 function aapi(fn, ...args) {
-  return rpc(fn, ADM.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { ADM.token = ''; ADM.me = null; store.set('atoken', ''); viewAdminLogin(); throw new Error('로그인이 만료되었습니다. 다시 로그인 바랍니다.'); } throw e; });
+  return rpc(fn, ADM.token, ...args).catch(e => { if (/AUTH_REQUIRED/.test(errMsg(e))) { const k = errMsg(e).split('AUTH_REQUIRED:')[1]; ADM.token = ''; ADM.me = null; store.set('atoken', ''); viewAdminLogin(); throw new Error(k ? k.trim() : '로그인이 만료되었습니다. 다시 로그인 바랍니다.'); } throw e; });
 }
 function errMsg(e) { return String((e && e.message) || e || '오류').replace(/^(Error|Exception):\s*/i, ''); }
 function toast(msg, kind, ms) { const box = $('#toasts'); while (box.children.length >= 3) box.firstChild.remove(); const el = document.createElement('div'); el.className = 'toast ' + (kind || ''); el.textContent = msg; box.appendChild(el); setTimeout(() => el.remove(), ms || 3800); }
@@ -205,7 +214,7 @@ function formHTML(defs, v) {
   return defs.map(d => {
     const val = v[d.k] !== undefined && v[d.k] !== null ? v[d.k] : (d.def !== undefined ? d.def : '');
     let inp = '';
-    if (d.kind === 'textarea') inp = '<textarea name="' + d.k + '" rows="' + (d.rows || 3) + '">' + esc(val) + '</textarea>';
+    if (d.kind === 'textarea') inp = '<textarea name="' + d.k + '" rows="' + (d.rows || 3) + '"' + (d.ph ? ' placeholder="' + esc(d.ph) + '"' : '') + '>' + esc(val) + '</textarea>';
     else if (d.kind === 'yn') inp = '<label class="check" style="margin-top:0"><input type="checkbox" name="' + d.k + '"' + (yes(val) ? ' checked' : '') + '><span>' + esc(d.on || '예') + '</span></label>';
     else if (d.kind === 'select') inp = '<select name="' + d.k + '">' + d.options.map(o => '<option value="' + esc(o[0]) + '"' + (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
     else if (d.kind === 'days') inp = '<div class="checks">' + [1, 2, 3, 4, 5, 6, 7].map(n => '<label><input type="checkbox" name="' + d.k + '" value="' + n + '"' + ((val || []).map(Number).indexOf(n) >= 0 ? ' checked' : '') + '>' + DOWK[n] + '</label>').join('') + '</div>';
@@ -297,12 +306,14 @@ function applyTheme() {
   const notice = B && B.settings && B.settings.notice;
   const rs = MODE === 'user' && ME && ME.restrictions ? ME.restrictions : [];
   $('#topNotice').innerHTML = (notice && MODE === 'user' ? '<div class="notice">📢 ' + esc(notice) + '</div>' : '') +
-    rs.map(r => '<div class="alert bad restrict">🚫 ' + esc(r.shown) + '</div>').join('');
+    rs.map(r => '<div class="alert bad restrict">🚫 ' + esc(r.shown) + '</div>').join('') +
+    (MODE === 'user' && ME && ME.kind === 'guest' ? '<div class="alert info guestnote">🔎 ' + esc(ME.kindName || '교직원 등록') + ' 계정은 검색·보기만 할 수 있습니다. ' + esc(ME.guestMsg || '') + '</div>' : '');
   $('#foot').innerHTML = '<span>' + esc((B && B.settings && B.settings.orgName) || '') + '</span><span>' +
-    (MODE === 'admin' ? '<a href="./">학생용 앱 열기</a>' : '<a href="./admin.html">관리자</a>') + '</span>';
+    (MODE === 'admin' ? '<a class="swapp" href="./">사용자용으로 변경</a>' : '<a class="swapp" href="./admin.html">관리자용으로 변경</a>') + '</span>';
 }
 function go(view, p) { V = { view: view, p: p || {} }; render(); window.scrollTo(0, 0); }
 function render() {
+  if (isGuest() && ['apply', 'cart', 'my', 'board', 'done', 'project', 'team'].indexOf(V.view) >= 0) { if (V.view === 'apply' || V.view === 'cart') setTimeout(guestInfo); V = { view: 'list', p: { typeId: ((B && B.types) || [])[0] ? B.types[0].id : '' } }; }
   const nt = needProj(V.view, V.p);
   if (nt) V = { view: 'project', p: { typeId: nt.id, next: { view: V.view, p: V.p } } };
   renderNav();
@@ -322,11 +333,12 @@ function renderNav() {
   const ts = B.types || [];
   const tabs = ts.map((t, i) => '<button class="tnav' + ((['list', 'item', 'apply', 'project', 'team'].indexOf(V.view) >= 0 && (V.p.typeId === t.id || (V.p.itemId && (itemById(V.p.itemId) || {}).typeId === t.id))) ? ' on' : '') + '" style="--tc:' + TYPE_COLORS[i % TYPE_COLORS.length] + '" data-act="type" data-id="' + esc(t.id) + '"><span class="ti">' + esc(t.icon) + '</span> ' + esc(t.name) + '</button>').join('');
   let h = '';
-  if (yes(L('show.board', 'Y'))) h += '<button data-act="nav" data-view="board"' + on('board') + '>📅 ' + esc(L('nav.board')) + '</button>';
+  const gst = ME.kind === 'guest';
+  if (!gst && yes(L('show.board', 'Y'))) h += '<button data-act="nav" data-view="board"' + on('board') + '>📅 ' + esc(L('nav.board')) + '</button>';
   const n = unseenCount();
-  h += '<button data-act="nav" data-view="my"' + on('my') + '>🔔 ' + esc(L('nav.my')) + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
+  if (!gst) h += '<button data-act="nav" data-view="my"' + on('my') + '>🔔 ' + esc(L('nav.my')) + (n ? '<span class="dot">' + n + '</span>' : '') + '</button>';
   if (yes(L('show.guide', 'Y'))) h += '<button data-act="nav" data-view="guide"' + on('guide') + '>📖 ' + esc(L('nav.guide')) + '</button>';
-  if ((B.types || []).some(t => t.cart)) { const c = cart().length; h += '<button data-act="nav" data-view="cart"' + on('cart') + '>🧺 ' + esc(L('nav.cart')) + (c ? '<span class="dot soft">' + c + '</span>' : '') + '</button>'; }
+  if (!gst && (B.types || []).some(t => t.cart)) { const c = cart().length; h += '<button data-act="nav" data-view="cart"' + on('cart') + '>🧺 ' + esc(L('nav.cart')) + (c ? '<span class="dot soft">' + c + '</span>' : '') + '</button>'; }
   h += '<button data-act="nav" data-view="account"' + on('account') + '>👤 ' + esc(L('nav.account')) + '</button>';
   nav.innerHTML = '<div class="navtypes" style="--n:' + Math.max(1, ts.length) + '">' + tabs + '</div><div class="navrest">' + h + '</div>';
 }
@@ -354,7 +366,7 @@ function viewFatal(e) {
 }
 
 /* ═════════ 설치 안내 ═════════ */
-const INSTALL_NAME = '영상콘텐츠과 통합 대여 시스템'; // 설치되는 앱 이름 (관리자 설정과 상관없이 고정)
+const INSTALL_NAME = (self.RENTAL_CONFIG && RENTAL_CONFIG.name) || '영상콘텐츠과 통합 대여 시스템'; // 설치되는 앱 이름 (config.js의 name, 관리자 설정과 상관없이 고정)
 const SHARE_SVG = '<svg class="ios-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
 function viewInstall() {
   const name = MODE === 'admin' ? '영상콘텐츠과 대여 관리' : INSTALL_NAME;
@@ -391,7 +403,7 @@ function authHead(t, d) {
   return '<img class="logo-lg" src="' + icon + '" alt=""><h1>' + esc(t) + '</h1><p class="sub">' + esc(d) + '</p>';
 }
 function viewLogin() {
-  setApp('<div class="authbox">' + authHead(L('login.title', '로그인'), L('login.desc', '')) + '<div class="card">' +
+  setApp('<div class="authbox">' + authHead(L('login.title', '로그인'), L('login.desc', '')) + (B && B.loginClosed ? '<div class="alert bad" id="lgClosed">🔒 ' + esc(B.loginClosed) + '</div>' : '') + '<div class="card">' +
     '<label class="f" style="margin-top:0"><span>이메일 또는 학번(교직원은 사번)</span><input id="lgId" autocomplete="username" inputmode="email" value="' + esc(store.get('lastLogin', '')) + '"></label>' +
     '<label class="f"><span>비밀번호</span><input id="lgPw" type="password" autocomplete="current-password"></label>' +
     '<button class="btn pri block mt" data-act="login">로그인</button><div id="lgMsg"></div>' +
@@ -412,7 +424,7 @@ function viewJoin(p) {
       '<label class="f"><span>비밀번호 (6자 이상) <b class="req">*</b></span><input id="jPw" type="password" autocomplete="new-password"></label>' +
       '<label class="f"><span>비밀번호 확인 <b class="req">*</b></span><input id="jPw2" type="password" autocomplete="new-password"></label>' +
       '<label class="f"><span>' + esc(L('field.phone', '연락처')) + ' <b class="req">*</b></span><input id="jPh" type="tel" inputmode="tel" placeholder="010-0000-0000"></label>' +
-      '<label class="check"><input type="checkbox" id="jAgree"><span>개인정보(이름·학번·연락처·이메일) 수집·이용에 동의합니다. <span class="muted small">대여 관리와 알림 목적으로만 쓰입니다.</span></span></label>' +
+      '<label class="check"><input type="checkbox" id="jAgree"><span>개인정보(이름·학번·연락처·이메일·대여 증빙 사진) 수집·이용에 동의합니다. <span class="muted small">대여 관리와 알림 목적으로만 쓰이며, 사용 기록과 사진은 사용일로부터 12개월 보관 후 자동 삭제됩니다.</span></span></label>' +
       '<button class="btn pri block mt" data-act="joindo">가입하고 시작하기</button>';
   }
   h += '<div id="jMsg"></div></div><div class="center mt"><button class="linkbtn" data-act="tologin">이미 가입했다면 로그인</button></div></div>';
@@ -517,7 +529,7 @@ function addCart(id) {
   if (c.some(x => x.id === id)) { toast('이미 ' + L('nav.cart') + '에 있습니다.'); return; }
   if (c.length && itemById(c[0].id) && itemById(c[0].id).typeId !== it.typeId) { toast(L('nav.cart') + '에는 같은 유형만 담을 수 있습니다.', 'bad'); return; }
   const over = catOver(typeById(it.typeId), c.concat([{ id: id, qty: 1, acc: {} }]));
-  if (over.length) { toast((projOf(typeById(it.typeId)) === '팀' ? '팀' : '개인') + ' 프로젝트는 ' + over[0].cat + ' 합계 최대 ' + over[0].max + '대입니다.', 'bad', 5000); return; }
+  if (over.length) toast((projOf(typeById(it.typeId)) === '팀' ? '팀' : '개인') + ' 프로젝트는 ' + over[0].cat + ' 합계 최대 ' + over[0].max + '대입니다. ' + PROOF_NOTE, '', 7000);
   c.push({ id: id, qty: 1, acc: {} }); setCart(c);
   toast('🧺 ' + it.name + '을(를) ' + L('nav.cart') + '에 담았습니다.', 'ok');
 }
@@ -661,13 +673,14 @@ function drawPick() {
       if (t.mode === 'hours') h += av > 0 ? '<div class="alert ok">✅ 선택한 시간에 신청할 수 있습니다.</div>' : '<div class="alert bad">선택한 시간에 다른 예약·수업이 있습니다.</div>';
       else {
         h += '<div class="alert ' + (av > 0 ? 'ok' : 'bad') + '"><b style="font-size:18px">' + av + '개</b> 대여 가능 <span class="muted small">(전체 ' + it.total + '개 중)</span></div>';
-        const max = Math.min(av, it.maxPer || av, catRoom(t, [], it.id)); if (p.qty > Math.max(1, max)) p.qty = Math.max(1, max);
+        const max = av; if (p.qty > Math.max(1, max)) p.qty = Math.max(1, max);
         if (av > 0) {
-          h += '<div class="line mt"><span class="grow">수량' + (it.maxPer ? ' <span class="muted small">(최대 ' + it.maxPer + '개)</span>' : '') + '</span>' + stepper('qty', it.id, p.qty, max, 1) + '</div>';
+          h += '<div class="line mt"><span class="grow">수량' + (it.maxPer ? ' <span class="muted small">(1인 최대 ' + it.maxPer + '개)</span>' : '') + '</span>' + stepper('qty', it.id, p.qty, max, 1) + '</div>' +
+            (it.maxPer && p.qty > it.maxPer ? '<div class="alert warn">📎 1인 최대 ' + it.maxPer + '개를 넘습니다. ' + esc(PROOF_NOTE) + '</div>' : '');
           const accs = it.accessories.map(itemById).filter(Boolean);
           if (accs.length) {
             h += '<div class="small muted mt">' + esc(L('acc.title', '추가 항목 (선택)')) + '</div>';
-            accs.forEach(a => { const aa = c.avail[a.id] || 0; const am = a.allowed === false ? 0 : Math.min(aa, a.maxPer || aa); const v = Math.min(p.acc[a.id] || 0, am); p.acc[a.id] = v; h += '<div class="line"><span class="grow">' + esc(a.name) + ' ' + accNote(a, aa) + '</span>' + stepper('accq', a.id, v, am, 0) + '</div>'; });
+            accs.forEach(a => { const aa = c.avail[a.id] || 0; const am = a.allowed === false ? 0 : aa; const v = Math.min(p.acc[a.id] || 0, am); p.acc[a.id] = v; h += '<div class="line"><span class="grow">' + esc(a.name) + ' ' + accNote(a, aa) + '</span>' + stepper('accq', a.id, v, am, 0) + '</div>'; });
           }
         }
       }
@@ -693,7 +706,7 @@ function viewCart() {
   const t = typeById(itemById(c[0].id).typeId);
   const over = catOver(t, c);
   setApp('<h1>🧺 ' + esc(L('title.cart')) + '</h1><p class="sub">담은 ' + c.length + '개 품목을 한 번에 신청합니다. 기간은 다음 화면에서 정합니다.</p>' + projBar(t) +
-    over.map(o => '<div class="alert bad">' + esc(overMsg(t, o)) + '</div>').join('') + '<div class="card">' +
+    over.map(o => '<div class="alert warn">📎 ' + esc(overMsg(t, o)) + ' ' + esc(PROOF_NOTE) + '</div>').join('') + '<div class="card">' +
     c.map(x => { const it = itemById(x.id); return '<div class="line"><div class="ico" style="width:34px;height:34px;font-size:16px">' + esc(t.icon) + '</div><div class="grow"><b>' + esc(it.name) + '</b><div class="muted small">' + esc(it.category) + (it.maxPer ? ' · 1인 최대 ' + it.maxPer + '개' : '') + '</div></div><button class="btn sm bad" data-act="cartdel" data-id="' + esc(it.id) + '">빼기</button></div>'; }).join('') +
     '</div><div class="row mt"><button class="btn ghost" data-act="type" data-id="' + esc(t.id) + '">더 담기</button><button class="btn pri grow" data-act="cart2apply">신청서 작성 (' + c.length + '개)</button></div>');
 }
@@ -718,12 +731,13 @@ function viewApply(p) {
     '</div><div class="stack">' +
     '<div class="card"><h3>신청자</h3><div class="kv" style="margin-top:0"><span>이름</span><span>' + esc(ME.name) + '</span><span>' + (ME.kind === 'staff' ? '사번' : '학번') + '</span><span>' + esc(ME.studentId) + '</span><span>이메일</span><span>' + esc(ME.email) + '</span></div>' +
     '<label class="f"><span>' + esc(L('field.phone')) + ' <b class="req">*</b></span><input id="ph" type="tel" inputmode="tel" value="' + esc(p.phone || ME.phone || '') + '"></label></div>' +
+    '<div class="card" id="proofCard" style="display:none"></div>' +
     '<div class="card"><h3>사용 정보</h3>' +
     '<label class="f" style="margin-top:0"><span>' + esc(L('field.purpose')) + ' <b class="req">*</b></span><textarea id="pu" rows="3" placeholder="예) 과제 촬영, 팀 프로젝트 등">' + esc(p.purpose || '') + '</textarea></label>' +
     flds.map(fieldInput).join('') +
     '<button class="btn pri block mt" id="sub" type="submit">' + esc(L('btn.submit')) + '</button><div id="subMsg"></div></div>' +
     '</div></div></form>');
-  drawProjCard(t); drawLines(); applyCheck();
+  drawProjCard(t); drawLines(); drawProof(); applyCheck();
   ['sd', 'st', 'ed', 'et'].forEach(id => { const el = $('#' + id); if (el) el.onchange = () => { if (id === 'sd' && t.mode === 'days' && $('#ed') && (!$('#ed').value || $('#ed').value < el.value)) $('#ed').value = el.value; applyCheck(); }; });
   $('#af').onsubmit = e => { e.preventDefault(); submitApply(); };
 }
@@ -739,11 +753,11 @@ function drawLines() {
   const p = V.p, c = p.chk; const box = $('#lines'); if (!box) return;
   box.innerHTML = p.lines.map(l => {
     const it = itemById(l.id); const av = c && c.avail ? c.avail[it.id] : null;
-    const max = Math.max(1, Math.min(it.maxPer || 99, av == null ? 99 : Math.max(av, 1), catRoom(typeById(p.typeId), p.lines, it.id) || 1));
+    const max = Math.max(1, av == null ? 99 : Math.max(av, 1));
     let h = '<div class="line"><div class="grow"><b>' + esc(it.name) + '</b>' + (av != null ? ' <span class="small ' + (av >= l.qty ? 'muted' : 'v r') + '">가용 ' + av + '개</span>' : '') + (it.maxPer ? '<div class="muted small">1인 최대 ' + it.maxPer + '개</div>' : '') + '</div>' +
       stepper('lqty', it.id, l.qty, max, 1) + (p.lines.length > 1 ? ' <button type="button" class="btn sm ghost" data-act="ldel" data-id="' + esc(it.id) + '" aria-label="빼기">✕</button>' : '') + '</div>';
     const accs = it.accessories.map(itemById).filter(Boolean);
-    if (accs.length) h += '<div class="acc"><div class="muted small">' + esc(L('acc.title', '추가 항목 (선택)')) + '</div>' + accs.map(a => { const aa = c && c.avail ? c.avail[a.id] : null; const v = (l.acc || {})[a.id] || 0; const am = a.allowed === false ? 0 : Math.min(a.maxPer || 99, aa == null ? 99 : aa); return '<div class="line"><span class="grow small">' + esc(a.name) + ' ' + accNote(a, aa, accNeed(a.id) > (aa == null ? 1e9 : aa)) + '</span>' + stepper('lacc', it.id + '|' + a.id, v, Math.max(v, am), 0) + '</div>'; }).join('') + '</div>';
+    if (accs.length) h += '<div class="acc"><div class="muted small">' + esc(L('acc.title', '추가 항목 (선택)')) + '</div>' + accs.map(a => { const aa = c && c.avail ? c.avail[a.id] : null; const v = (l.acc || {})[a.id] || 0; const am = a.allowed === false ? 0 : (aa == null ? 99 : aa); return '<div class="line"><span class="grow small">' + esc(a.name) + ' ' + accNote(a, aa, accNeed(a.id) > (aa == null ? 1e9 : aa)) + '</span>' + stepper('lacc', it.id + '|' + a.id, v, Math.max(v, am), 0) + '</div>'; }).join('') + '</div>';
     return h;
   }).join('');
 }
@@ -790,13 +804,13 @@ function drawChk() {
   const sh = lineShortage(), short = sh.main.concat(sh.acc);
   if (sh.main.length) h += '<div class="alert bad">선택한 기간에 수량이 부족합니다: ' + esc(sh.main.join(', ')) + '</div>';
   if (sh.acc.length) h += '<div class="alert bad">⚠️ ' + esc(ACC_SHORT()) + ': ' + esc(sh.acc.join(', ')) + '</div>';
-  const over = catOver(t, p.lines);
-  over.forEach(o => { h += '<div class="alert bad">' + esc(overMsg(t, o)) + (projOf(t) === '개인' && catLimits(t, '팀').some(l => l.cat === o.cat) ? '\n팀 프로젝트는 위에서 "팀 프로젝트"를 선택합니다.' : '') + '</div>'; });
+  const over = qtyOverMsgs(t, p.lines);
+  if (over.length) h += '<div class="alert warn">📎 ' + esc(over.join('\n')) + '\n' + esc(PROOF_NOTE) + (catOver(t, p.lines).some(o => projOf(t) === '개인' && catLimits(t, '팀').some(l => l.cat === o.cat)) ? '\n팀 프로젝트라면 위에서 "팀 프로젝트"를 선택합니다.' : '') + '</div>';
   h += noticeBox(c.rule);
   if (c.rule.special) h += specialBox(c.rule); else if (c.rule.warnings.length) h += '<div class="alert warn">⚠️ ' + esc(c.rule.warnings.join('\n')) + '</div>';
-  if (!c.rule.errors.length && !short.length && !over.length) h += '<div class="alert ok">✅ ' + (c.rule.special ? esc(SPECIAL_T()) + ' 신청으로 접수할 수 있습니다' : '신청 가능합니다') + (t.mode === 'days' && c.rule.nights != null ? ' · ' + c.rule.nights + '박 ' + (c.rule.nights + 1) + '일' : '') + '</div>';
+  if (!c.rule.errors.length && !short.length) h += '<div class="alert ok">✅ ' + (c.rule.special || over.length ? esc(SPECIAL_T()) + ' 신청으로 접수할 수 있습니다(허가 증빙 사진 필요)' : '신청 가능합니다') + (t.mode === 'days' && c.rule.nights != null ? ' · ' + c.rule.nights + '박 ' + (c.rule.nights + 1) + '일' : '') + '</div>';
   if (!c.applyOpen && c.applyMsg) h += '<div class="alert bad">⏰ ' + esc(c.applyMsg) + '</div>';
-  $('#chk').innerHTML = h;
+  $('#chk').innerHTML = h; drawProof();
 }
 async function submitApply() {
   const p = V.p, t = typeById(p.typeId);
@@ -807,14 +821,15 @@ async function submitApply() {
   const skipF = f => team && TEAM_DUP_FIELD.test(f.label);
   const extra = {}; (B.fields || []).filter(f => f.typeId === t.id && !skipF(f)).forEach(f => { const el = $('#x_' + f.id); extra[f.id] = f.kind === 'checkbox' ? el.checked : el.value.trim(); });
   const payload = { typeId: t.id, items: p.lines.map(l => ({ id: l.id, qty: l.qty, acc: Object.keys(l.acc || {}).filter(a => l.acc[a] > 0).map(a => ({ id: a, qty: l.acc[a] })) })),
-    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t), team: team ? PJ.team : null };
+    start: r && r.start, end: r && r.end, phone: val('ph'), purpose: val('pu'), approval: false, extra: extra, project: projOf(t), team: team ? PJ.team : null,
+    proofPhotos: proofNeeded() ? (p.proofs || []).map(x => ({ type: x.type, data: x.data, thumb: x.thumb })) : [] };
   if (team && !(teamComplete(PJ.team) && leaderOk(PJ.team))) { p.start = payload.start; p.end = payload.end; p.purpose = payload.purpose; p.phone = payload.phone; go('team', { typeId: t.id, next: { view: 'apply', p: p } }); return; }
   const miss = [];
   if (!r) miss.push(t.mode === 'hours' ? '사용 날짜' : '대여 기간');
   if (!payload.phone) miss.push(L('field.phone')); if (!payload.purpose) miss.push(L('field.purpose'));
   (B.fields || []).filter(f => f.typeId === t.id && f.required && !skipF(f)).forEach(f => { if (!extra[f.id]) miss.push(f.label); });
+  if (proofNeeded() && !(p.proofs || []).length) miss.push('허가 증빙 사진');
   if (miss.length) { $('#subMsg').innerHTML = '<div class="alert bad">' + esc(miss.join(', ')) + ' 입력이 필요합니다.</div>'; return; }
-  const over = catOver(t, p.lines); if (over.length) { $('#subMsg').innerHTML = '<div class="alert bad">' + esc(overMsg(t, over[0])) + '</div>'; return; }
   if (p.chk && p.chk.rule.special && p.spOk !== r.start + '~' + r.end) { if (!(await specialModal(p.chk.rule))) return; p.spOk = r.start + '~' + r.end; }
   const b = $('#sub'); b.disabled = true; b.innerHTML = '<span class="spin"></span> 신청 중…'; $('#subMsg').innerHTML = '';
   try {
@@ -921,6 +936,7 @@ function drawMy() {
       (r.overdue ? '<div class="alert bad">⚠️ 반납 기한이 지났습니다. 빠르게 반납 바랍니다.</div>' : '') +
       '<div class="kv">' + (r.projectName ? '<span>' + esc(L('proj.name', '프로젝트명')) + '</span><span><b>' + esc(r.projectName) + '</b></span><span>' + esc(L('proj.leader', '대표 학생')) + '</span><span>' + esc(r.leader) + '</span><span>' + esc(L('proj.members', '공동 참여 학생')) + '</span><span>' + esc(r.members) + '</span>' : '') + '<span>품목</span><span>' + esc(r.summary) + '</span><span>기간</span><span>' + esc(r.period) + '</span><span>목적</span><span>' + esc(r.purpose) + '</span>' + (r.note && !(r.status === '거절' && r.note === r.reason) ? '<span>관리자 안내</span><span>' + esc(r.note) + '</span>' : '') + '</div>' +
       ((r.notices || []).length > 1 ? '<details class="mt"><summary class="small muted" style="cursor:pointer">알림 기록 ' + r.notices.length + '건</summary><ul class="tl">' + r.notices.map(n => '<li><b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') + '<div class="at">' + esc(n.at) + '</div></li>').join('') + '</ul></details>' : '') +
+      myPhotoActs(r) +
       (r.canCancel ? '<div class="row mt"><button class="btn sm bad" data-act="cancelreq" data-id="' + esc(r.id) + '">신청 취소</button></div>' : '') + '</div>';
   }).join('');
   MY.list.forEach(r => { seen[r.id] = sig(r); }); store.set('seen', seen); renderNav();
@@ -1014,17 +1030,17 @@ async function loadCfg() {
   B = { today: c.today, holidays: c.holidays, types: c.types, items: c.items, settings: { appName: c.appName, accentColor: c.accentColor, orgName: (c.settings.find(s => s.key === 'orgName') || {}).value }, labels: c.labelMap };
   LB = c.labelMap; applyTheme();
 }
-const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['perm', '🔐 권한'], ['restrict', '🚫 신청 제한 사용자 등록'], ['items', '📦 품목'], ['classes', '📚 수업 시간표'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
+const ADMIN_TABS = [['req', '📋 신청 관리'], ['users', '👥 사용자'], ['perm', '🔐 권한'], ['drone', '🚁 드론 자격'], ['restrict', '🚫 신청 제한 · 휴학'], ['items', '📦 품목'], ['classes', '📚 수업 시간표'], ['types', '🧩 기능 추가'], ['menu', '🏷️ 메뉴·문구'], ['settings', '🔧 설정'], ['records', '📜 사용 기록'], ['clean', '🧹 데이터 정리'], ['accounts', '👤 관리자 계정'], ['share', '🔗 설치·공유']];
 async function viewAdmin() {
   if (!ADM.token) { viewAdminLogin(); return; }
   V.view = 'admin';
   setApp('<div class="row wrapf mt2"><h1 class="grow" style="margin:0">⚙️ 대여 관리</h1><span class="muted small">' + esc(ADM.me ? ADM.me.name + ' · ' + ADM.me.role : '') + '</span><button class="btn sm ghost" data-act="bell" id="bellBtn">' + bellLabel() + '</button><button class="btn sm ghost" data-act="admlogout">로그아웃</button></div><div id="srvOld">' + serverOld() + '</div>' +
-    '<div class="tabs">' + ADMIN_TABS.map(t => '<button class="' + (ADM.tab === t[0] ? 'on' : '') + '" data-act="atab" data-tab="' + t[0] + '">' + t[1] + (t[0] === 'req' && ADM.pending ? ' <span class="dot">' + ADM.pending + '</span>' : '') + '</button>').join('') + '</div><div id="adm"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
+    '<div class="tabs">' + ADMIN_TABS.filter(t => t[0] !== 'records' || isSuper()).map(t => '<button class="' + (ADM.tab === t[0] ? 'on' : '') + '" data-act="atab" data-tab="' + t[0] + '">' + t[1] + (t[0] === 'req' && ADM.pending ? ' <span class="dot">' + ADM.pending + '</span>' : '') + '</button>').join('') + '</div><div id="adm"><div class="loading"><div class="spin"></div>불러오는 중…</div></div>');
   try {
     if (!ADM.cfg || ADM.tab !== 'req') await loadCfg();
     const so = $('#srvOld'); if (so) so.innerHTML = serverOld();
     refreshBell();
-    ({ req: admReq, users: admUsers, perm: admPerm, restrict: admRestrict, items: admItems, classes: admClasses, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
+    ({ req: admReq, users: admUsers, perm: admPerm, drone: admDrone, records: admRecords, restrict: admRestrict, items: admItems, classes: admClasses, types: admTypes, menu: admMenu, settings: admSettings, clean: admClean, accounts: admAccounts, share: admShare }[ADM.tab])();
   } catch (e) { admBox('<div class="alert bad">' + esc(errMsg(e)) + '</div>'); }
 }
 function admBox(h) { const el = $('#adm'); if (el) el.innerHTML = h; }
@@ -1047,8 +1063,8 @@ async function loadAdmReq() {
     const r = await aapi('api_adminRequests', { typeId: f.typeId, status: f.status, category: f.category, q: f.q });
     if (!$('#stChips')) return;
     ADM.data = r; ADM.sel = new Set(); ADM.pending = r.counts['대기'];
-    const stl = ['대기', '별도승인', '승인', '연체', '거절', '반납완료', '취소', '전체'];
-    $('#stChips').innerHTML = stl.map(s => '<button class="chip' + (f.status === s ? ' on' : '') + '" data-act="afst" data-s="' + s + '">' + (s === '연체' ? '⚠️ ' : '') + esc(s === '별도승인' ? '⚠️ 별도 승인' : s === '연체' || s === '전체' ? s : stName(s)) + '<span class="dot">' + (r.counts[s] || 0) + '</span></button>').join('');
+    const stl = ['대기', '별도승인', '승인', '대여중', '확인대기', '연체', '거절', '반납완료', '취소', '전체'];
+    $('#stChips').innerHTML = stl.map(s => '<button class="chip' + (f.status === s ? ' on' : '') + '" data-act="afst" data-s="' + s + '">' + (s === '연체' ? '⚠️ ' : '') + esc(s === '별도승인' ? '⚠️ 별도 승인' : s === '확인대기' ? '📷 확인 대기' : s === '연체' || s === '전체' ? s : stName(s)) + '<span class="dot">' + (r.counts[s] || 0) + '</span></button>').join('');
     const fi = ADM.cfg.items.filter(i => i.typeId === f.typeId && !i.accOnly);
     const cats = f.typeId ? catsOf(allTypes().find(t => t.id === f.typeId), fi).filter(c => fi.some(i => i.category === c)) : [];
     $('#catChips').innerHTML = cats.length > 1 ? [''].concat(cats).map(c => '<button class="chip' + (f.category === c ? ' on' : '') + '" data-act="afcat" data-c="' + esc(c) + '">' + esc(c || '전체 분류') + '</button>').join('') : '';
@@ -1064,12 +1080,16 @@ function drawAdmList() {
     r.list.map(x => {
       const acts = [];
       if (x.status === '대기') acts.push('<button class="btn sm ok" data-act="ast" data-id="' + esc(x.id) + '" data-s="승인">승인</button>', '<button class="btn sm warnb" data-act="ast" data-id="' + esc(x.id) + '" data-s="조건부">조건부 승인</button>', '<button class="btn sm bad" data-act="ast" data-id="' + esc(x.id) + '" data-s="거절">반려</button>');
+      const CN = x.confirmName || { out: '반출', in: '반납' };
+      if (x.status === '승인' || (x.status === '대여중' && !x.outOk)) acts.push('<button class="btn sm ok" data-act="aconfirm" data-id="' + esc(x.id) + '" data-w="' + esc(CN.out) + '">✅ ' + esc(CN.out) + ' 확인</button>');
+      if (x.status === '대여중') acts.push('<button class="btn sm ' + (x.retSubmitAt ? 'pri' : 'ghost') + '" data-act="ast" data-id="' + esc(x.id) + '" data-s="반납완료">✅ ' + esc(CN.in) + ' 확인</button>', '<button class="btn sm ghost" data-act="ast" data-id="' + esc(x.id) + '" data-s="승인">' + esc(CN.out) + ' 취소</button>');
+      if (['승인', '대여중', '반납완료', '대기'].indexOf(x.status) >= 0) acts.push('<button class="btn sm ghost" data-act="aphotoadd" data-id="' + esc(x.id) + '">📷 사진 추가</button>');
       if (x.status === '승인') acts.push('<button class="btn sm pri" data-act="ast" data-id="' + esc(x.id) + '" data-s="반납완료">' + (x.mode === 'hours' ? '사용 완료' : '반납 완료') + '</button>', '<button class="btn sm ghost" data-act="ast" data-id="' + esc(x.id) + '" data-s="대기">승인 취소</button>', '<button class="btn sm bad" data-act="ast" data-id="' + esc(x.id) + '" data-s="취소">신청 취소</button>');
       if (x.status === '거절' || x.status === '취소' || x.status === '반납완료') acts.push('<button class="btn sm ghost" data-act="ast" data-id="' + esc(x.id) + '" data-s="대기">대기로 되돌리기</button>');
       acts.push('<button class="btn sm ghost" data-act="anote" data-id="' + esc(x.id) + '">메모</button>');
       if (isSuper()) acts.push('<button class="btn sm ghost" data-act="adel" data-id="' + esc(x.id) + '">삭제</button>');
       const ex = Object.keys(x.extra || {}).map(k => '<div><span>' + esc(k) + '</span>' + esc(x.extra[k]) + '</div>').join('');
-      return '<div class="card areq' + (sel.has(x.id) ? ' sel' : '') + '"><div class="row wrapf"><input type="checkbox" data-act="sel" data-id="' + esc(x.id) + '"' + (sel.has(x.id) ? ' checked' : '') + ' aria-label="선택"><b>' + esc(x.id) + '</b><span class="pill ' + (ST_CLS[x.status] || 'mute') + '">' + esc(stLabel(x)) + '</span>' + (x.overdue ? '<span class="pill bad">연체</span>' : '') + (x.special ? '<span class="pill warn">⚠️ 별도 승인 필요 신청</span>' : '') + (friReturn(x) ? '<span class="pill info">📌 ' + esc(friReturn(x)) + '</span>' : '') + (x.project ? '<span class="pill ' + (/팀/.test(x.project) ? 'ok' : 'mute') + '">' + (/팀/.test(x.project) ? '👥 ' : '👤 ') + esc(x.project) + '</span>' : '') + (x.approval ? '<span class="pill warn">사전승인 확인</span>' : '') + (x.kind === 'staff' ? '<span class="pill info">교직원</span>' : '') + (x.restricted ? '<span class="pill bad">🚫 신청 제한 중</span>' : '') + '<span class="grow"></span><span class="muted small">' + esc(x.icon + ' ' + x.typeName) + ' · ' + esc(x.createdAt) + '</span></div>' +
+      return '<div class="card areq' + (sel.has(x.id) ? ' sel' : '') + '"><div class="row wrapf"><input type="checkbox" data-act="sel" data-id="' + esc(x.id) + '"' + (sel.has(x.id) ? ' checked' : '') + ' aria-label="선택"><b>' + esc(x.id) + '</b><span class="pill ' + (ST_CLS[x.status] || 'mute') + '">' + esc(stLabel(x)) + '</span>' + (x.overdue ? '<span class="pill bad">연체</span>' : '') + (x.waitConfirm ? '<span class="pill warn">📷 ' + esc(x.confirmName[x.waitConfirm]) + ' 확인 대기</span>' : '') + (x.early ? '<span class="pill info">⏪ ' + (x.room ? '조기 퇴장' : '조기 반납') + ' ' + esc(x.early.at.slice(5)) + '</span>' : '') + (x.special ? '<span class="pill warn">⚠️ 별도 승인 필요 신청</span>' : '') + (friReturn(x) ? '<span class="pill info">📌 ' + esc(friReturn(x)) + '</span>' : '') + (x.project ? '<span class="pill ' + (/팀/.test(x.project) ? 'ok' : 'mute') + '">' + (/팀/.test(x.project) ? '👥 ' : '👤 ') + esc(x.project) + '</span>' : '') + (x.approval ? '<span class="pill warn">사전승인 확인</span>' : '') + (x.kind === 'staff' ? '<span class="pill info">' + esc(x.kindName || '교직원') + '</span>' : '') + (x.proofNeed ? '<span class="pill ' + ((x.photos || []).some(p => p.stage === '허가 증빙') ? 'ok' : (x.proofNeed === '필수' ? 'bad' : 'mute')) + '">📎 허가 증빙 ' + ((x.photos || []).filter(p => p.stage === '허가 증빙').length || (x.proofNeed === '필수' ? '없음' : '선택')) + '</span>' : '') + (x.restricted ? '<span class="pill bad">🚫 신청 제한 중</span>' : '') + '<span class="grow"></span><span class="muted small">' + esc(x.icon + ' ' + x.typeName) + ' · ' + esc(x.createdAt) + '</span></div>' +
         (x.special && x.status === '대기' ? '<div class="alert warn special" style="margin-top:10px"><b>⚠️ 별도 승인 필요 신청</b> — ' + esc(x.specialWhy) + '\n승인·조건부 승인·반려 중 결정이 필요합니다.</div>' : '') +
         (x.condition ? '<div class="decision cond"><b>📌 승인 조건</b><div>' + esc(x.condition) + '</div></div>' : '') +
         (x.reason && x.status === '거절' ? '<div class="decision rej"><b>❌ 반려 사유</b><div>' + esc(x.reason) + '</div></div>' : '') +
@@ -1077,8 +1097,13 @@ function drawAdmList() {
         '<div class="agrid"><div><span>신청자' + (x.projectName ? ' (' + esc(L('proj.leader', '대표 학생')) + ')' : '') + '</span><b>' + esc(x.name) + '</b> (' + esc(x.studentId) + ')<br>' + esc(x.phone) + (x.email ? ' · ' + esc(x.email) : '') + '</div>' +
         '<div><span>품목</span>' + esc(x.summary) + '</div><div><span>기간</span>' + esc(x.period) + '</div><div><span>사용 목적</span>' + esc(x.purpose) + '</div>' + ex +
         (x.note && !(x.status === '거절' && x.note === x.reason) ? '<div><span>안내·메모</span>' + esc(x.note) + '</div>' : '') + (x.handler ? '<div><span>처리</span>' + esc(x.handler) + ' · ' + esc(x.handledAt) + '</div>' : '') + '</div>' +
+        (x.rentedAt ? '<div class="small muted mt">' + esc(x.stageOut) + ' ' + esc(x.rentedAt) + (x.outOkAt ? ' · ✅ ' + esc((x.confirmName || {}).out || '반출') + ' 확인 ' + esc(x.outOkAt) : '') + (x.retSubmitAt ? ' · ' + esc(x.stageIn) + ' 사진 제출 ' + esc(x.retSubmitAt) : '') + '</div>' : '') +
+        (x.waitConfirm ? '<div class="alert info" style="margin-top:8px">📷 학생이 ' + esc(x.waitConfirm === 'out' ? x.stageOut : x.stageIn) + ' 사진을 올렸습니다. 사진을 확인하고 [✅ ' + esc((x.confirmName || {})[x.waitConfirm] || '') + ' 확인]을 누르면 학생에게 "' + esc((x.confirmName || {})[x.waitConfirm] || '') + ' 확인 완료" 알림이 갑니다.</div>' : '') +
+        (x.early ? '<div class="alert info" style="margin-top:8px">⏪ <b>' + (x.room ? '조기 퇴장' : '조기 반납') + ' 신청</b> — 희망 ' + esc(x.early.at) + (x.early.note ? ' · ' + esc(x.early.note) : '') + ' <span class="small muted">(신청 ' + esc(x.early.reqAt) + ')</span></div>' : '') +
+        adminPhotoBlock(x) +
         '<div class="row wrapf mt">' + acts.join('') + '</div></div>';
     }).join('');
+  loadAdmThumbs();
 }
 function decisionBox(kind, n) {
   // kind: 승인 | 조건부 | 거절 — 신청자에게 보일 조건·사유를 적는 창
@@ -1106,7 +1131,7 @@ async function setStatusFlow(ids, s) {
     note = v.note || ''; if (s === '조건부') opts.condition = v.cond; if (s === '거절') opts.reason = v.reason;
     if (s === '조건부') s = '승인';
   }
-  else if (!(await confirmBox(ids.length + '건을 "' + stName(s) + '" 상태로 바꾸시겠습니까?' + (s === '취소' ? '\n신청자에게 취소 알림이 갑니다.' : '') + (s === '대기' ? '\n승인 조건·반려 사유는 지워집니다.' : '')))) return;
+  else if (!(await confirmBox(ids.length + '건을 "' + stName(s) + '" 상태로 바꾸시겠습니까?' + (s === '반납완료' ? '\n신청자에게 "반납(퇴장) 확인 완료" 알림이 갑니다.' : '') + (s === '취소' ? '\n신청자에게 취소 알림이 갑니다.' : '') + (s === '대기' ? '\n승인 조건·반려 사유는 지워집니다.' : '')))) return;
   try {
     let r = await aapi('api_adminSetStatus', ids, s, note, false, opts);
     const short = r.fail.filter(x => /강제 승인/.test(x));
@@ -1131,14 +1156,14 @@ function drawUsers() {
   const f = ADM.uf; const q = f.q.trim().toLowerCase();
   const list = U2.list.filter(u => (!q || (u.studentId + ' ' + u.name + ' ' + u.email).toLowerCase().indexOf(q) >= 0) &&
     (!f.group || (f.group === '(없음)' ? !u.groups.length : u.groups.indexOf(f.group) >= 0)) && (!f.joined || (f.joined === 'Y') === u.joined) && (!f.kind || (u.kind || 'student') === f.kind));
-  const staffN = U2.list.filter(u => u.kind === 'staff').length;
+  const staffN = U2.list.filter(u => u.kind === 'staff').length, guestN = U2.list.filter(u => u.kind === 'guest').length, leaveN = U2.list.filter(u => u.onLeave).length; const KN = (ADM.cfg && ADM.cfg.kindNames) || { staff: '교직원', guest: '교직원 등록' };
   const joined = U2.list.filter(u => u.joined).length;
-  admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">학과 사용자 명단</b><div class="muted small">등록 ' + U2.list.length + '명(학생 ' + (U2.list.length - staffN) + ' · 교직원 ' + staffN + ') · 가입 ' + joined + '명 · 앱 알림 ' + U2.list.filter(u => u.push).length + '명 — 명단에 있는 사람만 가입할 수 있습니다. 교직원은 모든 기자재를 빌릴 수 있습니다.</div></div>' +
-    '<button class="btn pri" data-act="uimport">📥 명단 가져오기</button><button class="btn" data-act="uedit" data-id="">＋ 한 명 추가</button><button class="btn ghost" data-act="ugroups">🔐 권한 관리</button></div>' +
-    '<div class="row wrapf mt"><input id="uq" placeholder="🔍 학번·사번·이름·이메일" value="' + esc(f.q) + '" style="flex:1;min-width:180px"><div class="segment">' + [['', '전체'], ['student', '학생'], ['staff', '교직원']].map(x => '<button class="' + ((f.kind || '') === x[0] ? 'on' : '') + '" data-act="ukind" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div><div class="segment">' + [['', '전체'], ['Y', '가입'], ['N', '미가입']].map(x => '<button class="' + (f.joined === x[0] ? 'on' : '') + '" data-act="ujoined" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>' +
+  admBox(loginBanner() + '<div class="row wrapf"><div class="grow"><b style="font-size:16px">학과 사용자 명단</b><div class="muted small">등록 ' + U2.list.length + '명(학생 ' + (U2.list.length - staffN - guestN) + ' · ' + esc(KN.staff) + ' ' + staffN + ' · ' + esc(KN.guest) + ' ' + guestN + (leaveN ? ' · 휴학 ' + leaveN : '') + ') · 가입 ' + joined + '명 · 앱 알림 ' + U2.list.filter(u => u.push).length + '명 — 명단에 있는 사람만 가입할 수 있습니다. ' + esc(KN.staff) + '은 모든 기자재를 빌릴 수 있고, ' + esc(KN.guest) + '은 검색·보기만 할 수 있습니다.</div></div>' +
+    '<button class="btn pri" data-act="uimport">📥 명단 가져오기</button><button class="btn" data-act="uedit" data-id="">＋ 한 명 추가</button><button class="btn ghost" data-act="ugrad">🎓 졸업생 정리</button><button class="btn ghost" data-act="ugroups">🔐 권한 관리</button></div>' +
+    '<div class="row wrapf mt"><input id="uq" placeholder="🔍 학번·사번·이름·이메일" value="' + esc(f.q) + '" style="flex:1;min-width:180px"><div class="segment">' + [['', '전체'], ['student', '학생'], ['staff', KN.staff], ['guest', KN.guest]].map(x => '<button class="' + ((f.kind || '') === x[0] ? 'on' : '') + '" data-act="ukind" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div><div class="segment">' + [['', '전체'], ['Y', '가입'], ['N', '미가입']].map(x => '<button class="' + (f.joined === x[0] ? 'on' : '') + '" data-act="ujoined" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div></div>' +
     '<div class="chips">' + [['', '모든 권한'], ['(없음)', '권한 없음']].concat(U2.groups.map(g => [g.name, g.name + ' ' + g.users])).map(x => '<button class="chip' + (f.group === x[0] ? ' on' : '') + '" data-act="ugroup" data-g="' + esc(x[0]) + '">' + esc(x[1]) + '</button>').join('') + '</div>' +
     '<div id="ubulk"></div><div class="card scroll"><table class="tbl ulist"><tr><th><input type="checkbox" data-act="uselall" aria-label="전체 선택"></th><th>학번·사번</th><th>이름</th><th>권한 그룹</th><th>가입</th><th>최근 접속</th></tr>' +
-    (list.slice(0, 500).map(u => '<tr class="' + (u.active ? '' : 'off') + '"><td><input type="checkbox" data-act="usel" data-id="' + esc(u.studentId) + '"' + (ADM.usel.has(u.studentId) ? ' checked' : '') + ' aria-label="선택"></td><td><a href="#" data-act="uedit" data-id="' + esc(u.studentId) + '">' + esc(u.studentId) + '</a></td><td>' + esc(u.name) + (u.kind === 'staff' ? ' <span class="pill info">교직원</span>' : '') + (u.active ? '' : ' <span class="pill mute">중지</span>') + ((u.restricted || []).length ? ' <span class="pill bad" title="' + esc(u.restricted.join(', ')) + '">🚫 제한</span>' : '') + '</td><td><span class="groupchips">' + u.groups.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') + '</span></td><td class="small">' + (u.joined ? '✅ ' + esc(u.email) + (u.push ? ' · 📲' : '') : '<span class="muted">미가입</span>') + '</td><td class="small muted">' + esc(u.lastSeen || '-') + '</td></tr>').join('') || '<tr><td colspan="6" class="muted">해당하는 사용자가 없습니다. [명단 가져오기]로 엑셀·구글시트 명단을 올리면 됩니다.</td></tr>') +
+    (list.slice(0, 500).map(u => '<tr class="' + (u.active ? '' : 'off') + '"><td><input type="checkbox" data-act="usel" data-id="' + esc(u.studentId) + '"' + (ADM.usel.has(u.studentId) ? ' checked' : '') + ' aria-label="선택"></td><td><a href="#" data-act="uedit" data-id="' + esc(u.studentId) + '">' + esc(u.studentId) + '</a></td><td>' + esc(u.name) + (u.kind === 'staff' ? ' <span class="pill info">' + esc(KN.staff) + '</span>' : u.kind === 'guest' ? ' <span class="pill warn">' + esc(KN.guest) + (u.dept ? ' · ' + esc(u.dept) : '') + '</span>' : '') + (u.onLeave ? ' <span class="pill warn">휴학</span>' : u.active ? '' : ' <span class="pill mute">중지</span>') + ((u.restricted || []).length ? ' <span class="pill bad" title="' + esc(u.restricted.join(', ')) + '">🚫 제한</span>' : '') + '</td><td><span class="groupchips">' + u.groups.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') + '</span></td><td class="small">' + (u.joined ? '✅ ' + esc(u.email) + (u.push ? ' · 📲' : '') : '<span class="muted">미가입</span>') + '</td><td class="small muted">' + esc(u.lastSeen || '-') + '</td></tr>').join('') || '<tr><td colspan="6" class="muted">해당하는 사용자가 없습니다. [명단 가져오기]로 엑셀·구글시트 명단을 올리면 됩니다.</td></tr>') +
     '</table></div>' + (list.length > 500 ? '<p class="help">앞 500명만 보입니다. 검색으로 좁힐 수 있습니다.</p>' : ''));
   $('#uq').oninput = debounce(() => { f.q = $('#uq').value; drawUsers(); const el = $('#uq'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300);
   drawUBulk();
@@ -1149,13 +1174,15 @@ function drawUBulk() {
 }
 function groupOptions() { return ((ADM.users && ADM.users.groups) || []).map(g => [g.name, g.name]).concat(ADM.cfg ? ADM.cfg.groups.filter(g => !(ADM.users && ADM.users.groups.some(x => x.name === g))).map(g => [g, g]) : []); }
 function editUser(sid) {
-  const u = Object.assign({ kind: 'student' }, (ADM.users.list.find(x => x.studentId === sid)) || { active: true, groups: [], kind: ADM.uf.kind === 'staff' ? 'staff' : 'student' });
+  const u = Object.assign({ kind: 'student', status: '사용' }, (ADM.users.list.find(x => x.studentId === sid)) || { active: true, status: '사용', groups: [], kind: ['staff', 'guest'].indexOf(ADM.uf.kind) >= 0 ? ADM.uf.kind : 'student' });
+  const KN = (ADM.cfg && ADM.cfg.kindNames) || { staff: '교직원', guest: '교직원 등록' };
   const extra = sid ? '<div class="kv" style="grid-template-columns:90px 1fr"><span>가입</span><span>' + (u.joined ? esc(u.email) + ' · ' + esc(u.joinedAt) : '미가입') + '</span><span>연락처</span><span>' + esc(u.phone || '-') + '</span><span>앱 알림</span><span>' + (u.push ? u.push + '대' : '없음') + '</span></div>' + (u.joined ? '<button class="btn sm ghost mt" id="uReset">비밀번호 초기화 (다시 가입하게 하기)</button>' : '') : '';
   formModal(sid ? '사용자 수정' : '사용자 추가', [
-    { k: 'kind', label: '구분', kind: 'select', options: [['student', '학생'], ['staff', '교직원 — 모든 기자재 사용 가능']] },
+    { k: 'kind', label: '구분', kind: 'select', options: [['student', '학생'], ['staff', KN.staff + ' — 모든 제한 없이 신청'], ['guest', KN.guest + ' — 검색·보기만(신청하면 학과 사무실 안내)']] },
     { k: 'studentId', label: '학번 / 사번', req: true, ro: !!sid, help: sid ? '' : '학생은 학번, 교직원은 사번을 넣습니다. 영문·숫자·- 3~20자입니다.' }, { k: 'name', label: '이름', req: true },
     { k: 'groups', label: '권한 그룹', kind: 'multi', options: groupOptions(), empty: '권한 그룹이 없습니다. [권한] 메뉴에서 만듭니다.', help: '품목마다 필요한 권한이 있으면, 그 권한이 있는 학생만 빌릴 수 있습니다. 교직원은 권한과 상관없이 모든 품목을 빌릴 수 있습니다.' },
-    { k: 'active', label: '상태', kind: 'yn', on: '이용 가능 (끄면 로그인·신청이 막힘)', def: true }, { k: 'memo', label: '메모' },
+    { k: 'dept', label: '소속 (교직원 등록)', ph: '예) 경영학과, 교무처' },
+    { k: 'status', label: '상태', kind: 'select', options: [['사용', '사용 — 로그인·신청 가능'], ['휴학', '휴학 — 로그인 불가(휴학 안내 표시)'], ['중지', '중지 — 로그인·신청 불가']] }, { k: 'memo', label: '메모' },
   ], u, {
     extra: extra,
     onOpen: m => { const b = $('#uReset', m.el); if (b) b.onclick = async () => { if (!(await confirmBox(u.name + '의 비밀번호를 초기화하시겠습니까?\n학번(사번)·이름으로 다시 가입해 새 비밀번호를 정합니다.'))) return; try { await aapi('api_adminResetUsers', [sid]); toast('초기화했습니다.', 'ok'); admUsers(); } catch (e) { toast(errMsg(e), 'bad'); } }; },
@@ -1173,16 +1200,22 @@ function parseTableClient(values) {
     const s = r.findIndex(c => /학번|사번|교번|직번|studentid|student|번호/i.test(c)), n = r.findIndex(c => /이름|성명|name/i.test(c));
     if (s >= 0 && n >= 0) { hi = i; si = s; ni = n; break; }
   }
-  return rows.slice(hi + 1).map(r => ({ studentId: String(r[si] == null ? '' : r[si]).trim(), name: String(r[ni] == null ? '' : r[ni]).trim() }));
+  const hr = hi >= 0 ? rows[hi].map(c => String(c == null ? '' : c).replace(/\s/g, '')) : [];
+  const col = re => hr.findIndex(c => re.test(c));
+  const gi = col(/성적|학점|평점|grade/i), ri = col(/사유|비고|reason/i), di = col(/소속|부서|학과|dept/i), li = col(/자격|면허|종류|license/i);
+  const cell = (r, i) => i >= 0 ? String(r[i] == null ? '' : r[i]).trim() : '';
+  return rows.slice(hi + 1).map(r => ({ studentId: String(r[si] == null ? '' : r[si]).trim(), name: String(r[ni] == null ? '' : r[ni]).trim(),
+    grade: gi >= 0 ? cell(r, gi) : (hi < 0 && /^\d(\.\d+)?$/.test(String(r[2] == null ? '' : r[2]).trim()) ? String(r[2]).trim() : ''), reason: ri >= 0 ? cell(r, ri) : (hi < 0 && r[2] != null && !/^\d(\.\d+)?$/.test(String(r[2]).trim()) ? String(r[2]).trim() : ''), dept: cell(r, di), license: cell(r, li) }));
 }
 function loadXlsx() {
   return new Promise((res, rej) => { if (window.XLSX) return res(window.XLSX); const s = document.createElement('script'); s.src = 'vendor/xlsx.full.min.js'; s.onload = () => res(window.XLSX); s.onerror = () => rej(new Error('엑셀 읽기 도구를 불러오지 못했습니다.')); document.head.appendChild(s); });
 }
+function ownerTxt() { return (ADM.cfg && ADM.cfg.owner) || '서버를 설치한 구글'; }
 function importModal(preset) {
   preset = preset || {};
   const st = { src: 'file', rows: null, preview: null };
   const m = modal('<h2>📥 사용자 명단 가져오기</h2><p class="muted small" style="margin-top:0">학번(사번)·이름 두 열이 있으면 됩니다. 첫 줄에 "학번"(또는 "사번"), "이름" 머리글이 있으면 자동으로 찾고, 없으면 첫 두 열을 씁니다.</p>' +
-    '<label class="f" style="margin-top:0"><span>이 명단은</span><div class="segment" id="imKind"><button data-k="student" class="' + (preset.kind === 'staff' || (!preset.kind && ADM.uf.kind === 'staff') ? '' : 'on') + '">👩‍🎓 학생 (학번)</button><button data-k="staff" class="' + (preset.kind === 'staff' || (!preset.kind && ADM.uf.kind === 'staff') ? 'on' : '') + '">👔 교직원 (사번)</button></div><div class="help">교직원은 권한 그룹 없이 모든 기자재를 빌릴 수 있습니다.</div></label>' +
+    '<label class="f" style="margin-top:0"><span>이 명단은</span><div class="segment" id="imKind"><button data-k="student" class="' + (preset.kind === 'staff' || (!preset.kind && ADM.uf.kind === 'staff') ? '' : 'on') + '">👩‍🎓 학생 (학번)</button><button data-k="staff" class="' + (preset.kind === 'staff' || (!preset.kind && ADM.uf.kind === 'staff') ? 'on' : '') + '">👔 ' + esc(((ADM.cfg || {}).kindNames || {}).staff || '교직원') + ' (사번)</button><button data-k="guest" class="' + (preset.kind === 'guest' || (!preset.kind && ADM.uf.kind === 'guest') ? 'on' : '') + '">🏢 ' + esc(((ADM.cfg || {}).kindNames || {}).guest || '교직원 등록') + '</button></div><div class="help">' + esc(((ADM.cfg || {}).kindNames || {}).staff || '교직원') + '은 권한 그룹 없이 모든 기자재를 빌릴 수 있습니다. ' + esc(((ADM.cfg || {}).kindNames || {}).guest || '교직원 등록') + '(타과·부서)은 검색·보기만 할 수 있습니다. 소속은 "소속" 열에서 읽습니다.</div></label>' +
     '<div class="segment" id="imSrc"><button class="on" data-src="file">엑셀 파일</button><button data-src="sheet">구글 시트 주소</button><button data-src="paste">붙여넣기</button></div><div id="imBody" class="mt"></div><div id="imPrev"></div>' +
     '<div class="acts"><button class="btn ghost" id="imClose">닫기</button><button class="btn pri" id="imGo" disabled>가져오기</button></div>');
   const body = $('#imBody', m.el), prev = $('#imPrev', m.el), goBtn = $('#imGo', m.el);
@@ -1194,7 +1227,7 @@ function importModal(preset) {
       const groups = groupOptions();
       prev.innerHTML = '<div class="alert ' + (pv.total ? 'ok' : 'bad') + '">읽은 사람 <b>' + pv.total + '명</b> · 새로 추가 ' + pv.fresh + '명 · 이미 있음 ' + pv.existing + '명' + (pv.renamed ? ' (이름 변경 ' + pv.renamed + ')' : '') + (pv.dup ? ' · 중복 ' + pv.dup + '줄' : '') + (pv.invalidCount ? '\n건너뛴 줄 ' + pv.invalidCount + '개: ' + pv.invalid.slice(0, 5).join(', ') : '') + '</div>' +
         (pv.sample.length ? '<div class="small muted">예: ' + pv.sample.map(x => esc(x.studentId + ' ' + x.name)).join(', ') + '</div>' : '') +
-        '<label class="f"><span>이 명단에 줄 권한 그룹</span><div class="checks" id="imGroups">' + groups.map(g => '<label><input type="checkbox" value="' + esc(g[0]) + '"' + (preset.group === g[0] ? ' checked' : '') + '>' + esc(g[1]) + '</label>').join('') + '</div><input id="imNewG" class="mt" placeholder="새 그룹 이름(선택) 예) 촬영심화 2027-1"></label>' +
+        '<label class="f"><span>이 명단에 줄 권한 그룹</span><div class="checks" id="imGroups">' + groups.map(g => '<label><input type="checkbox" value="' + esc(g[0]) + '"' + (preset.group === g[0] ? ' checked' : '') + '>' + esc(g[1]) + '</label>').join('') + '</div><input id="imNewG" class="mt" placeholder="새 그룹 이름(선택) 예) 기초 실습 2027-1"></label>' +
         '<label class="f"><span>방식</span><select id="imMode"><option value="add">추가만 — 기존 사람의 권한은 그대로 두고 더하기</option><option value="replace">명단 교체 — 고른 권한을 이 명단에 있는 사람만 갖게 하기</option></select><div class="help">학기마다 이수자 명단을 새로 올릴 때는 "명단 교체"를 사용합니다. 명단에 없는 사람은 그 권한만 빠지고 계정은 남습니다.</div></label>';
       goBtn.disabled = !pv.total;
     } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; goBtn.disabled = true; }
@@ -1215,7 +1248,7 @@ function importModal(preset) {
       drop.ondragleave = () => drop.classList.remove('on');
       drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
     } else if (st.src === 'sheet') {
-      body.innerHTML = '<div class="row"><input id="imUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="imLoad">불러오기</button></div><div class="help">Dept_CVP@yeonsung.ac.kr 계정이 볼 수 있는 시트여야 합니다. 특정 탭은 그 탭을 연 상태의 주소를 붙여 넣습니다.</div>';
+      body.innerHTML = '<div class="row"><input id="imUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="imLoad">불러오기</button></div><div class="help">' + esc(ownerTxt()) + ' 계정이 볼 수 있는 시트여야 합니다. 특정 탭은 그 탭을 연 상태의 주소를 붙여 넣습니다.</div>';
       $('#imLoad', m.el).onclick = async () => { const u = $('#imUrl', m.el).value.trim(); if (!u) return; prev.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>시트 읽는 중…</div>'; try { setRows(await aapi('api_adminReadSheet', u)); } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; } };
     } else {
       body.innerHTML = '<textarea id="imPaste" rows="7" placeholder="엑셀·구글시트에서 학번·이름 칸을 복사해 붙여 넣습니다.&#10;20231234	홍길동&#10;20231235	김철수"></textarea><button class="btn mt" id="imParse">확인</button>';
@@ -1230,7 +1263,7 @@ function importModal(preset) {
     const mode = $('#imMode', m.el).value;
     if (mode === 'replace' && !groups.length) { toast('"명단 교체"는 권한 그룹을 하나 이상 골라야 합니다.', 'bad'); return; }
     goBtn.disabled = true; goBtn.textContent = '가져오는 중…';
-    try { const kb = $('#imKind button.on', m.el); const r = await aapi('api_adminImport', { rows: st.rows, groups: groups, mode: mode, kind: kb ? kb.dataset.k : 'student' }); m.close(); toast('추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.groupRemoved ? ' · 권한 해제 ' + r.groupRemoved + '명' : ''), 'ok', 6000); ADM.tab === 'perm' ? admPerm() : admUsers(); }
+    try { const kb = $('#imKind button.on', m.el); const r = await aapi('api_adminImport', { rows: st.rows, groups: groups, mode: mode, kind: kb ? kb.dataset.k : 'student' }); m.close(); toast('추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.groupRemoved ? ' · 권한 해제 ' + r.groupRemoved + '명' : '') + (r.graduates ? ' · 졸업생 제외 ' + r.graduates + '명' : ''), 'ok', 6000); ADM.tab === 'perm' ? admPerm() : admUsers(); }
     catch (e) { toast(errMsg(e), 'bad'); goBtn.disabled = false; goBtn.textContent = '가져오기'; }
   };
   drawSrc();
@@ -1381,7 +1414,7 @@ function editGroup(i) {
   const g = ADM.users.groups[i]; if (!g) return;
   formModal('권한 수정', [
     { k: 'name', label: '권한 이름', req: true, help: '이름을 바꾸면 이 권한을 가진 사용자와 품목에 모두 반영됩니다. 쉼표(,)는 쓸 수 없습니다.' },
-    { k: 'desc', label: '설명(선택)', ph: '예: 2026-1학기 촬영심화 수강생' },
+    { k: 'desc', label: '설명(선택)', ph: '예: 2026-1학기 기초 실습 수강생' },
   ], { name: g.name, desc: g.desc }, {
     desc: '사용자 ' + g.users + '명 · 품목 ' + g.items + '개에 쓰이고 있습니다.',
     onSave: async x => { await aapi('api_adminSaveGroup', { name: x.name, oldName: g.name, desc: x.desc, order: i + 1 }); ADM.permSel = x.name; await loadCfg(); await admPerm(); },
@@ -1396,11 +1429,12 @@ function itemDefs(typeId, selfId) {
   const accs = ADM.cfg.items.filter(i => i.typeId === typeId && i.id !== selfId).sort((a, b) => (a.accOnly ? 1 : 0) - (b.accOnly ? 1 : 0)); // 이미 분류 순서로 정렬되어 있음
   return [
     { k: 'typeId', label: '대여 유형', kind: 'select', options: allTypes().map(t => [t.id, t.icon + ' ' + t.name]), req: true },
-    { k: 'name', label: '이름', req: true }, { k: 'category', label: '분류', kind: 'catpick', typeId: typeId, help: '고른 대여 유형의 분류가 자동으로 나옵니다. 목록에 없으면 "＋ 새 분류 직접 입력"을 고릅니다. 분류 순서는 [메뉴·문구]의 분류(세부 항목)에서 바꿉니다.' },
-    { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
+    { k: 'name', label: '이름', req: true, ph: '예) 카메라 A, 101호' }, { k: 'category', label: '분류', kind: 'catpick', typeId: typeId, help: '고른 대여 유형의 분류가 자동으로 나옵니다. 목록에 없으면 "＋ 새 분류 직접 입력"을 고릅니다. 분류 순서는 [메뉴·문구]의 분류(세부 항목)에서 바꿉니다.' },
+    { k: 'desc', label: '설명', kind: 'textarea', rows: 2, ph: '예) 풀프레임 시네마 카메라 · 4K 120fps · XLR 핸들 포함' },
     { k: 'total', label: '총 보유 수량', kind: 'number', def: 1, help: '실습실·강의실처럼 하나뿐인 공간은 1' }, { k: 'maxPer', label: '1인 최대 신청 수량', kind: 'number', def: 0, help: '0이면 제한 없음' },
     { k: 'reqTags', label: '필요 권한', kind: 'multi', options: ADM.cfg.groups.map(g => [g, g]), empty: '권한이 없습니다. [권한] 메뉴에서 만듭니다.', help: '고른 권한을 모두 가진 학생만 빌릴 수 있습니다. 아무것도 안 고르면 명단의 모든 학생이 빌릴 수 있습니다. 여러 품목을 한꺼번에 정하려면 [권한] 메뉴를 사용합니다.' },
-    { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 촬영기초 이수 + 촬영심화 수강', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
+    { k: 'eligText', label: '권한 안내 문구(선택)', ph: '예) 기초 실습 이수 + 안전 교육 수료', help: '비우면 권한 그룹 이름을 그대로 보여줍니다.' },
+    { k: 'drone', label: '🚁 ' + ((ADM.cfg && ADM.cfg.droneReq) || '드론 자격'), kind: 'yn', on: '이 조건을 갖춘 사람만 신청 (명단은 [🚁 드론 자격] 메뉴)' },
     { k: 'accessories', label: '함께 고를 수 있는 품목', kind: 'picklist', options: accs.map(a => [a.id, a.name + (a.accOnly ? ' (부속 전용)' : ''), a.accOnly ? '부속 전용 품목' : (a.category || '분류 없음')]), nameOf: id => (ADM.cfg.items.find(i => i.id === id) || { name: id }).name,
       addText: '품목 추가', emptySel: '아직 없습니다. 아래 목록에서 품목을 추가합니다.', empty: '같은 유형에 다른 품목이 없습니다.',
       help: '이 품목을 신청할 때 함께 고를 수 있습니다. 학생이 고른 수량만큼 그 품목의 재고에서 빠지고, 재고가 모자라면 "' + '추가 항목 재고 부족' + '"이 뜹니다. ✕를 누르면 목록에서 뺍니다. 품목마다 따로 정합니다.' },
@@ -1414,7 +1448,7 @@ function admItems() {
   const list = ADM.cfg.items.filter(i => i.typeId === tid);
   admBox('<div class="row wrapf"><div class="chips grow" style="margin:0">' + allTypes().map(t => '<button class="chip' + (t.id === tid ? ' on' : '') + '" data-act="aitype" data-id="' + esc(t.id) + '">' + esc(t.icon + ' ' + t.name) + '</button>').join('') + '</div><button class="btn pri" data-act="aitem" data-id="">＋ 품목 추가</button></div>' +
     '<div class="card mt scroll"><table class="tbl"><tr><th>이름</th><th>분류</th><th>수량</th><th>1인 최대</th><th>필요 권한</th><th>빌릴 수 있는 사람</th><th>상태</th></tr>' +
-    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute" title="학생 목록에서 숨김">부속 전용</span>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td class="small">' + (eligibleCount(i) == null ? '<span class="muted">…</span>' : eligibleCount(i) + '명') + '</td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted">품목이 없습니다.</td></tr>') +
+    (list.map(i => '<tr class="' + (i.enabled ? '' : 'off') + '" data-act="aitem" data-id="' + esc(i.id) + '"><td><b>' + esc(i.name) + '</b>' + (i.accOnly ? ' <span class="pill mute" title="학생 목록에서 숨김">부속 전용</span>' : '') + (i.drone ? '<div class="small" style="color:var(--warn)">🚁 ' + esc((ADM.cfg && ADM.cfg.droneReq) || '드론 자격') + '</div>' : '') + '<div class="muted small">' + esc(i.desc) + '</div></td><td>' + esc(i.category) + '</td><td>' + i.total + '</td><td>' + (i.maxPer || '-') + '</td><td><span class="groupchips">' + (i.reqTags.length ? i.reqTags.map(g => '<span class="gchip">' + esc(g) + '</span>').join('') : '<span class="muted small">누구나</span>') + '</span></td><td class="small">' + (eligibleCount(i) == null ? '<span class="muted">…</span>' : eligibleCount(i) + '명') + '</td><td>' + (i.enabled ? '<span class="pill ok">사용</span>' : '<span class="pill mute">숨김</span>') + '</td></tr>').join('') || '<tr><td colspan="7" class="muted">품목이 없습니다.</td></tr>') +
     '</table></div><p class="help">행을 누르면 수정할 수 있습니다. 여러 개를 한꺼번에 고치려면 <a href="' + esc(ADM.cfg.sheetUrl) + '" target="_blank" rel="noopener">스프레드시트 "품목" 시트</a>에서 직접 편집해도 됩니다.</p>');
   if (!ADM.users || Date.now() - (ADM.usersAt || 0) > 60000) aapi('api_adminUsers').then(u => { setUsers(u); if (ADM.tab === 'items' && !$('#modal:not([hidden])')) admItems(); }).catch(() => { });
 }
@@ -1459,8 +1493,8 @@ const KIND_OPTS = [['text', '한 줄 글'], ['textarea', '여러 줄 글'], ['nu
 function typeDefs() {
   return [
     { k: 'name', label: '유형 이름(메뉴 이름)', req: true, ph: '예) 사물함 대여, 노트북 대여, 스튜디오 예약' }, { k: 'icon', label: '아이콘(이모지)', ph: '📦', help: '메뉴에 표시됩니다.' },
-    { k: 'desc', label: '설명', kind: 'textarea', rows: 2 },
-    { k: 'notice', label: '신청 화면 안내문', kind: 'textarea', rows: 2, help: '학생 앱 목록 위 노란 상자에 보입니다. 비우고 저장하면 노란 상자가 사라집니다.' },
+    { k: 'desc', label: '설명', kind: 'textarea', rows: 2, ph: '예) 카메라·렌즈·음향·조명 등 학과 기자재' },
+    { k: 'notice', label: '신청 화면 안내문', kind: 'textarea', rows: 2, ph: '예) 기자재 대여 신청은 평일 09:00 ~ 17:00에만 받습니다.', help: '학생 앱 목록 위 노란 상자에 보입니다. 비우고 저장하면 노란 상자가 사라집니다.' },
     { k: 'mode', label: '방식', kind: 'select', options: [['days', '기간 대여 — 시작일~반납일 (물품)'], ['hours', '시간 예약 — 하루 중 시간대 (공간)']] },
     { k: 'cart', label: '신청함', kind: 'yn', on: '여러 품목을 담아 한 번에 신청' },
     { k: 'applyDays', label: '신청 받는 요일', kind: 'days', help: '아무것도 고르지 않으면 매일 신청 가능' },
@@ -1474,8 +1508,8 @@ function typeDefs() {
     { k: 'overnightUntil', label: '자정 넘김 — 다음 날 최대 종료 시각', kind: 'select', only: 'hours', options: hmList('01:00', '12:00').map(v => [v, '다음 날 ' + v]) },
     { k: 'stdNights', label: '기본 대여 기간 (박)', kind: 'number', def: 2, only: 'days', help: '예: 2 → 2박 3일. 이보다 긴 신청은 "별도 승인 필요 신청"으로 접수되고, 관리자가 승인·조건부 승인·반려를 정합니다. 0이면 제한 없음. (시간 예약 방식에는 해당 없음)' },
     { k: 'projectKinds', label: '개인·팀 프로젝트 구분', kind: 'yn', on: '신청할 때 개인 프로젝트 / 팀 프로젝트를 고르게 하기' },
-    { k: 'soloCatMax', label: '개인 프로젝트 분류별 합계 한도', ph: '비우면 품목별 1인 최대만 적용 (예: 카메라 바디:1)', help: '"분류:최대" 형식, 여러 개는 쉼표로. 품목별 1인 최대(예: FX3 1대)는 언제나 함께 적용됩니다.' },
-    { k: 'teamCatMax', label: '팀 프로젝트 분류별 합계 한도', ph: '예: 카메라 바디:3', help: '예: "카메라 바디:3" → FX3·A7M4·Z90 등을 합쳐 3대까지 (FX3는 1인 최대 1대 그대로). 분류 이름을 바꾸면 여기도 함께 바뀝니다.' },
+    { k: 'soloCatMax', label: '개인 프로젝트 분류별 합계 한도', ph: '비우면 품목별 1인 최대만 적용 (예: 카메라:1)', help: '"분류:최대" 형식, 여러 개는 쉼표로. 품목별 1인 최대(예: 고급 카메라 1대)는 언제나 함께 적용됩니다.' },
+    { k: 'teamCatMax', label: '팀 프로젝트 분류별 합계 한도', ph: '예: 카메라:3', help: '예: "카메라:3" → 카메라 분류의 품목을 합쳐 3대까지 (품목별 1인 최대는 그대로). 분류 이름을 바꾸면 여기도 함께 바뀝니다.' },
     { k: 'maxDays', label: '최대 대여 일수(평일 기준)', kind: 'number', def: 0, only: 'days', help: '0이면 제한 없음. 넘으면 별도 승인 필요 신청으로 접수됩니다.' },
     { k: 'weekendRule', label: '주말 규칙', kind: 'yn', only: 'days', on: '금요일 반출은 일반 신청 — 당일 반납이 아니면 "월요일 오전 반납 필수" 안내 (그 밖에 주말을 끼면 별도 승인 필요)', help: '월요일이 휴일이면 다음 평일 오전 반납으로 안내합니다. 안내 문구는 [메뉴·문구]에서 바꿀 수 있습니다.' },
     { k: 'defaultStart', label: '기본 시작 시각', kind: 'time', def: '09:00' }, { k: 'defaultEnd', label: '기본 종료(반납) 시각', kind: 'time', def: '18:00' },
@@ -1552,7 +1586,7 @@ function admMenu() {
 // ── 설정 ──
 function admSettings() {
   const C = ADM.cfg;
-  const defs = C.settings.filter(s => s.key !== 'calendarId' && !/^class|^onlineSlots$/.test(s.key)).map(s => ({ k: s.key, label: s.label, kind: s.kind === 'yn' ? 'yn' : s.kind, help: s.desc, on: '켜기', rows: s.key === 'guideText' ? 10 : 3 }));
+  const defs = C.settings.filter(s => s.key !== 'calendarId' && !/^class|^onlineSlots$/.test(s.key)).map(s => ({ k: s.key, label: s.label, kind: s.kind === 'yn' ? 'yn' : s.kind, help: s.desc, ph: s.ph || '', on: '켜기', rows: s.key === 'guideText' ? 10 : 3 }));
   const vals = {}; C.settings.forEach(s => { vals[s.key] = s.value; });
   admBox('<div class="two"><div class="card"><h3>앱 설정</h3>' + (isSuper() ? '' : '<div class="alert warn">설정은 최고관리자만 바꿀 수 있습니다.</div>') + '<div id="sForm">' + formHTML(defs, vals) + '</div>' + (isSuper() ? '<button class="btn pri block mt" data-act="savesettings">설정 저장</button>' : '') + '</div>' +
     '<div class="stack"><div class="card"><h3>📮 알림 상태</h3><div class="kv" style="grid-template-columns:130px 1fr"><span>앱 푸시</span><span>' + (C.push.enabled ? '<span class="pill ok">켜짐</span>' : '<span class="pill mute">꺼짐</span>') + ' · 알림 켠 학생 기기 ' + C.counts.pushUsers + '대</span><span>오늘 남은 메일</span><span>' + (C.quota == null ? '-' : C.quota + '통') + '</span><span>매일 9시 작업</span><span>' + (C.triggerOn ? '<span class="pill ok">켜짐</span>' : '<span class="pill bad">꺼짐</span>') + '</span><span>서버 버전</span><span>' + esc(C.version) + '</span></div>' +
@@ -1584,7 +1618,8 @@ function admAccounts() {
   admBox('<div class="two"><div class="card"><div class="row"><h3 class="grow" style="margin:0">관리자 계정</h3>' + (isSuper() ? '<button class="btn sm pri" data-act="aadmin" data-id="">＋ 관리자 추가</button>' : '') + '</div>' +
     '<table class="tbl mt"><tr><th>이메일</th><th>권한</th><th>최근 로그인</th></tr>' + C.admins.map(a => '<tr class="' + (a.enabled ? '' : 'off') + '"' + (isSuper() ? ' data-act="aadmin" data-id="' + esc(a.email) + '"' : '') + '><td><b>' + esc(a.name || a.email) + '</b><div class="muted small">' + esc(a.email) + '</div></td><td>' + esc(a.role) + '</td><td class="small muted">' + esc(a.lastLogin || '-') + '</td></tr>').join('') + '</table>' +
     '<p class="help">관리자는 관리자 앱(admin.html)에서 이메일과 비밀번호로 로그인합니다. 한 번 로그인하면 그 기기에서 계속 유지됩니다.</p></div>' +
-    '<div class="card"><h3>내 비밀번호 변경</h3><label class="f"><span>현재 비밀번호</span><input type="password" id="pOld"></label><label class="f"><span>새 비밀번호 (6자 이상)</span><input type="password" id="pNew"></label><button class="btn pri block mt" data-act="chpw">변경</button></div></div>');
+    '<div class="stack"><div class="card"><h3>내 비밀번호 변경</h3><label class="f"><span>현재 비밀번호</span><input type="password" id="pOld"></label><label class="f"><span>새 비밀번호 (6자 이상)</span><input type="password" id="pNew"></label><button class="btn pri block mt" data-act="chpw">변경</button></div><div id="devBox"><div class="loading"><div class="spin"></div></div></div></div></div>');
+  drawDevices();
 }
 function editAdmin(email) {
   const a = ADM.cfg.admins.find(x => x.email === email) || { role: '관리자', enabled: true };
@@ -1675,7 +1710,7 @@ const ACT = {
   admlogin: async () => {
     const em = $('#aEm').value.trim(), pw = $('#aPw').value;
     if (!em || !pw) { $('#aMsg').innerHTML = '<div class="alert bad">이메일과 비밀번호를 입력해야 합니다.</div>'; return; }
-    try { const r = await rpc('api_adminLogin', em, pw, deviceName()); ADM.token = r.token; ADM.me = r.me; store.set('atoken', r.token); store.set('lastAdmin', em); ADM.cfg = null; viewAdmin(); startAdminPoll(); }
+    try { const r = await rpc('api_adminLogin', em, pw, deviceName()); ADM.token = r.token; ADM.me = r.me; store.set('atoken', r.token); store.set('lastAdmin', em); ADM.cfg = null; viewAdmin(); startAdminPoll(); if (r.kicked) toast('동시 로그인 기기 수를 넘어 가장 오래 사용하지 않은 기기 ' + r.kicked + '대를 로그아웃했습니다.', '', 7000); }
     catch (e) { $('#aMsg').innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; }
   },
   admlogout: async () => { if (!(await confirmBox('이 기기에서 관리자 로그아웃하시겠습니까?'))) return; try { await rpc('api_adminLogout', ADM.token); } catch (e) { } ADM.token = ''; ADM.me = null; ADM.cfg = null; store.set('atoken', ''); viewAdminLogin(); },
@@ -2053,10 +2088,10 @@ function bellLabel() { const q = alertInWindow() ? '' : ' (쉬는 시간)'; retu
 async function refreshBell() { try { ADM.pushOn = await PUSH.isOn(); } catch (e) { ADM.pushOn = false; } const b = $('#bellBtn'); if (b) b.textContent = bellLabel(); }
 function verLt(a, b) { const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; }
 function serverOld() {
-  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.11.0')) return '';
+  if (!ADM.cfg || !verLt(ADM.cfg.version, '2.14.0')) return '';
   return '<div class="alert warn mt">서버가 예전 버전(' + esc(ADM.cfg.version) + ')입니다. 최신 기능을 쓰려면 Apps Script의 Code.gs를 새 파일 내용으로 바꾸고 [배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포]를 진행합니다. [새 배포]는 주소가 바뀌므로 사용하지 않습니다.</div>';
 }
-function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.11.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
+function needServerMsg(m) { return /알 수 없는 요청/.test(m) ? '이 기능은 서버 새 버전(2.14.0)이 필요합니다. 화면 위 안내대로 서버를 업데이트 바랍니다.' : m; }
 
 // 설정 → 새 신청 알림 카드
 async function drawAlertCard() {
@@ -2122,7 +2157,7 @@ function drawClasses() {
   const P = C.periods || [], ON = C.online || [];
   admBox('<div class="alert info">수업 시간표에 넣은 시간에는 학생이 그 실습 · 강의실을 예약할 수 없습니다. 학생 예약 화면에는 "📚 수업명"으로 보입니다. 적용 기간(학기)을 정해 두면 기간이 끝난 뒤 자동으로 풀립니다.</div>' +
     (rooms.length ? '' : '<div class="alert warn mt">시간 예약 방식의 품목(실습 · 강의실)이 없습니다. [📦 품목]에서 먼저 추가합니다.</div>') +
-    '<div class="card mt"><div class="row wrapf"><div class="grow"><b>⏰ 교시</b> <span class="small">' + (P.length ? '1교시 ' + P[0].from + '~' + P[0].to + ' · 수업 ' + esc(C.classMinutes) + '분 · 쉬는 시간 ' + esc(C.classBreak) + '분 · ' + P.length + '교시(' + P[P.length - 1].from + '~' + P[P.length - 1].to + ')까지' : '설정 없음') + '</span>' +
+    '<div class="card mt"><div class="row wrapf"><div class="grow"><b>⏰ 교시</b> <span class="small">' + (P.length ? '1교시 ' + P[0].from + '~' + P[0].to + ' · 수업 ' + esc(C.classMinutes) + '분 · 쉬는 시간 ' + esc(C.classBreak) + '분 · ' + P.length + '교시(' + P[P.length - 1].from + '~' + P[P.length - 1].to + ')까지' : '아직 정하지 않았습니다. 교시를 정하면 수업 시간을 교시로 고를 수 있습니다.') + '</span>' +
       '<div class="small" style="margin-top:4px"><b>💻 온라인 수업 (대여 가능)</b> ' + (ON.length ? ON.map(o => esc(o.label)).join(', ') + ' — 이 시간에는 수업 시간표가 있어도 학생이 예약할 수 있습니다.' : '없음') + '</div></div>' +
       '<button class="btn sm ghost" data-act="cperiods">교시·온라인 수업 설정</button></div>' +
       (P.length ? '<details class="mt"><summary class="small">교시표 보기</summary><div class="ptab">' + P.map(x => '<span><b>' + x.n + '교시</b> ' + x.from + '~' + x.to + '</span>').join('') + '</div></details>' : '') + '</div>' +
@@ -2186,13 +2221,14 @@ function editClass(id) {
 function editPeriods() {
   const C = ADM.cls;
   formModal('교시 · 온라인 수업 설정', [
-    { k: 'classStart', label: '1교시 시작 시각', kind: 'time' },
-    { k: 'classMinutes', label: '한 교시 수업 시간(분)', kind: 'number' },
-    { k: 'classBreak', label: '교시 사이 쉬는 시간(분)', kind: 'number' },
-    { k: 'classCount', label: '마지막 교시', kind: 'number', help: '대부분 8교시에 끝나도 시간표에 있는 가장 늦은 교시까지 둡니다.' },
+    { k: 'classStart', label: '1교시 시작 시각', kind: 'time', help: '예) 09:00. 1교시 시작·수업 시간·마지막 교시를 모두 비우면 교시 없이 시각으로만 수업 시간을 넣습니다.' },
+    { k: 'classMinutes', label: '한 교시 수업 시간(분)', kind: 'number', ph: '예) 50' },
+    { k: 'classBreak', label: '교시 사이 쉬는 시간(분)', kind: 'number', ph: '예) 10' },
+    { k: 'classCount', label: '마지막 교시', kind: 'number', ph: '예) 9', help: '대부분 일찍 끝나도 시간표에 있는 가장 늦은 교시까지 둡니다.' },
     { k: 'onlineSlots', label: '온라인 수업 시간 (강의실 대여 가능)', ph: '예) 화:7-8', help: '요일:교시 형식, 여러 개는 쉼표로 적습니다(예: 화:7-8, 금:5-6). 이 시간에는 수업 시간표가 있어도 학생이 예약할 수 있습니다. 비우면 없음.' },
   ], { classStart: C.classStart, classMinutes: C.classMinutes, classBreak: C.classBreak, classCount: C.classCount, onlineSlots: C.onlineSlots }, {
     desc: '교시는 1교시 시작 + (수업 시간 + 쉬는 시간) 간격으로 계산합니다. 예) 09:30 · 50분 · 10분 → 1교시 09:30~10:20, 2교시 10:30~11:20',
+    okToast: '저장했습니다.',
     onSave: async x => { ADM.cls = await aapi('api_adminSavePeriods', x); drawClasses(); },
   });
 }
@@ -2249,7 +2285,7 @@ function classImportModal() {
       drop.ondragleave = () => drop.classList.remove('on');
       drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
     } else if (st.src === 'sheet') {
-      body.innerHTML = '<div class="row"><input id="ciUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="ciLoad">불러오기</button></div><div class="help">Dept_CVP@yeonsung.ac.kr 계정이 볼 수 있는 시트여야 합니다. 탭 하나만 읽으려면 그 탭을 연 상태의 주소를, 모든 탭을 읽으려면 주소 끝의 #gid=… 를 지우고 붙여 넣습니다.</div>';
+      body.innerHTML = '<div class="row"><input id="ciUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="ciLoad">불러오기</button></div><div class="help">' + esc(ownerTxt()) + ' 계정이 볼 수 있는 시트여야 합니다. 탭 하나만 읽으려면 그 탭을 연 상태의 주소를, 모든 탭을 읽으려면 주소 끝의 #gid=… 를 지우고 붙여 넣습니다.</div>';
       $('#ciLoad', m.el).onclick = () => { const u = $('#ciUrl', m.el).value.trim(); if (u) setSrc({ url: u }); };
     } else {
       body.innerHTML = '<textarea id="ciPaste" rows="7" placeholder="엑셀·구글 시트에서 머리글 줄까지 함께 복사해 붙여 넣습니다.&#10;강의실	요일	교시	과목명&#10;402호	월	1-3	영상편집실습"></textarea><button class="btn mt" id="ciParse">확인</button>';
@@ -2297,7 +2333,7 @@ function drawRestrict() {
   const act = r => r.state === '진행 중' || r.state === '예정';
   const list = R.list.filter(r => (!f.type || r.typeIds.indexOf(f.type) >= 0) && (f.show === 'all' || (f.show === 'active' ? act(r) : !act(r))));
   const cnt = id => R.list.filter(r => (!id || r.typeIds.indexOf(id) >= 0) && r.state === '진행 중').length;
-  admBox('<div class="alert info">규정 위반 등으로 일정 기간 신청을 막을 학생을 등록합니다. 기자재와 실습 · 강의실은 따로 정할 수 있습니다. 등록된 학생은 로그인하면 안내 메시지가 뜨고, 기간 동안 그 대여를 신청할 수 없습니다. 기간이 끝나면 자동으로 풀립니다.</div>' +
+  admBox('<div id="leaveBox"></div><div class="alert info mt">규정 위반 등으로 일정 기간 신청을 막을 학생을 등록합니다. 기자재와 실습 · 강의실은 따로 정할 수 있습니다. 등록된 학생은 로그인하면 안내 메시지가 뜨고, 기간 동안 그 대여를 신청할 수 없습니다. 기간이 끝나면 자동으로 풀립니다.</div>' +
     '<div class="chips mt">' + [['', '전체 대여']].concat(T.map(t => [t.id, t.icon + ' ' + t.name])).map(x => '<button class="chip' + (f.type === x[0] ? ' on' : '') + '" data-act="rtype" data-id="' + esc(x[0]) + '">' + esc(x[1]) + ' <span class="dot">' + cnt(x[0]) + '</span></button>').join('') + '</div>' +
     '<div class="two">' +
     '<div class="card"><h3 style="margin-top:0">＋ 신청 제한 등록</h3>' +
@@ -2316,7 +2352,7 @@ function drawRestrict() {
         : '<div class="muted small mt">' + (f.show === 'active' ? '지금 제한 중인 학생이 없습니다.' : '기록이 없습니다.') + '</div>') + '</div></div>');
   ['rUntil', 'rReason', 'rFrom'].forEach(id => { const el = $('#' + id); if (el) el.oninput = rSyncMsg; });
   $('#rMsg').oninput = () => { ADM.rMsgDirty = true; rSyncMsg(); };
-  rSyncMsg();
+  rSyncMsg(); drawLeave();
 }
 function rPickUser(raw) {
   raw = String(raw || '').trim(); if (!raw) return null;
@@ -2337,12 +2373,354 @@ function editRestriction(id) {
   });
 }
 
+/* ═════════ 2.13 · 사진(수령·반납 / 입장·퇴장 / 허가 증빙) ═════════ */
+const photoMax = () => (B && B.photoMax) || (ADM.cfg && ADM.cfg.photoMax) || 5;
+async function shrinkPhoto(file) { // 긴 변 1280px · JPEG 품질 0.7로 줄여서 보냅니다(1장 약 150~300KB).
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('사진을 읽지 못했습니다. 다른 사진을 선택 바랍니다.')); i.src = url; });
+    const k = Math.min(1, 1280 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g2 = c.getContext('2d'); g2.fillStyle = '#fff'; g2.fillRect(0, 0, c.width, c.height); g2.drawImage(img, 0, 0, c.width, c.height);
+    const d = c.toDataURL('image/jpeg', 0.7);
+    const k2 = Math.min(1, 360 / Math.max(c.width, c.height)); const c2 = document.createElement('canvas'); c2.width = Math.max(1, Math.round(c.width * k2)); c2.height = Math.max(1, Math.round(c.height * k2));
+    c2.getContext('2d').drawImage(c, 0, 0, c2.width, c2.height);
+    return { type: 'image/jpeg', data: d.split(',')[1], preview: d, thumb: c2.toDataURL('image/jpeg', 0.6).split(',')[1] };
+  } finally { URL.revokeObjectURL(url); }
+}
+// 사진 고르기 창: 여러 장 한 번에 고르기, 미리보기에서 빼기, 최소 1장·최대 max장. onUpload가 있으면 창 안에서 올립니다.
+function photoPicker(opt) {
+  opt = opt || {};
+  const max = Math.max(0, opt.max == null ? photoMax() : opt.max), min = Math.max(1, opt.min || 1);
+  return new Promise(res => {
+    const list = [];
+    const m = modal('<h2>' + esc(opt.title || '사진 올리기') + '</h2>' + (opt.desc ? '<p class="muted small" style="margin-top:0">' + esc(opt.desc) + '</p>' : '') +
+      '<input type="file" id="phIn" accept="image/*" multiple hidden>' +
+      '<button class="btn block" id="phPick" type="button">📷 사진 찍기 · 앨범에서 고르기</button><div class="help center" id="phCnt"></div><div class="phgrid" id="phGrid"></div>' +
+      '<div class="acts"><button class="btn ghost" id="phNo" type="button">취소</button><button class="btn pri" id="phOk" type="button" disabled>' + esc(opt.ok || '올리기') + '</button></div>');
+    const inp = $('#phIn', m.el), grid = $('#phGrid', m.el), ok = $('#phOk', m.el), pick = $('#phPick', m.el);
+    const draw = () => {
+      grid.innerHTML = list.map((p, i) => '<div class="ph"><img src="' + p.preview + '" alt=""><button type="button" data-i="' + i + '" aria-label="빼기">✕</button></div>').join('');
+      $$('button[data-i]', grid).forEach(b => { b.onclick = () => { list.splice(Number(b.dataset.i), 1); draw(); }; });
+      $('#phCnt', m.el).textContent = max ? list.length + ' / ' + max + '장 (최소 ' + min + '장, 최대 ' + max + '장)' : '더 올릴 수 없습니다. (최대 ' + photoMax() + '장)';
+      ok.disabled = list.length < min || list.length > max; pick.disabled = list.length >= max;
+    };
+    pick.onclick = () => inp.click();
+    inp.onchange = async () => {
+      const files = Array.from(inp.files || []); inp.value = '';
+      const room = max - list.length;
+      if (files.length > room) toast('최대 ' + max + '장까지 올릴 수 있습니다. 앞의 ' + room + '장만 넣었습니다.', 'bad', 5000);
+      pick.disabled = true; pick.innerHTML = '<span class="spin"></span> 사진 준비 중…';
+      for (const f of files.slice(0, Math.max(0, room))) { try { list.push(await shrinkPhoto(f)); } catch (e) { toast(errMsg(e), 'bad'); } }
+      pick.textContent = '📷 사진 찍기 · 앨범에서 고르기'; draw();
+    };
+    $('#phNo', m.el).onclick = () => { m.close(); res(null); };
+    ok.onclick = async () => {
+      if (!opt.onUpload) { m.close(); res(list); return; }
+      ok.disabled = true; ok.innerHTML = '<span class="spin"></span> 올리는 중…';
+      try { const r = await opt.onUpload(list.map(p => ({ type: p.type, data: p.data, thumb: p.thumb }))); m.close(); res(r || true); }
+      catch (e) { toast(errMsg(e), 'bad', 6000); ok.disabled = false; ok.textContent = opt.ok || '올리기'; }
+    };
+    draw();
+  });
+}
+function adminPhotoBlock(x) {
+  const ps = x.photos || []; if (!ps.length) return '';
+  const by = {}; ps.forEach(p => { (by[p.stage] = by[p.stage] || []).push(p); });
+  return '<div class="aphotos">' + Object.keys(by).map(st => '<div class="phgroup"><div class="small"><b>📷 ' + esc(st) + ' 사진 ' + by[st].length + '장</b></div><div class="thumbs">' +
+    by[st].map(p => '<button type="button" class="thumb" data-act="aphotos" data-ids="' + esc(p.id) + '" data-t="' + esc(st + ' 사진 · ' + p.at) + '"><img data-pid="' + esc(p.id) + '" alt="' + esc(st) + ' 사진"' + (ADM.thumbs && ADM.thumbs[p.id] ? ' src="' + ADM.thumbs[p.id] + '"' : '') + '><span class="tat">' + esc(p.at.slice(5)) + '</span><span class="tby">' + esc(p.byKind === '관리자' ? '관리자 ' + p.by : p.by) + '</span></button>').join('') + '</div></div>').join('') + '</div>';
+}
+async function loadAdmThumbs() { // 화면에 보이는 신청 카드의 작은 사진을 한 번에 불러옵니다.
+  ADM.thumbs = ADM.thumbs || {};
+  const fill = () => $$('img[data-pid]').forEach(i => { if (!i.getAttribute('src') && ADM.thumbs[i.dataset.pid]) i.src = ADM.thumbs[i.dataset.pid]; });
+  fill();
+  const need = $$('img[data-pid]').filter(i => !i.getAttribute('src')).map(i => i.dataset.pid).filter((v, i, a) => a.indexOf(v) === i && !ADM.thumbs[v]);
+  for (let k = 0; k < need.length; k += 30) {
+    let res; try { res = await aapi('api_adminPhotoThumbs', need.slice(k, k + 30)); } catch (e) { return; }
+    res.forEach(p => { if (p.data) ADM.thumbs[p.id] = 'data:' + p.mime + ';base64,' + p.data; });
+    fill();
+  }
+}
+function photoStrip(r, admin) {
+  const ps = r.photos || []; if (!ps.length) return '';
+  const by = {}; ps.forEach(p => { (by[p.stage] = by[p.stage] || []).push(p); });
+  return '<div class="phstrip">' + Object.keys(by).map(st => '<button type="button" class="btn sm ghost" data-act="' + (admin ? 'aphotos' : 'uphotos') + '" data-ids="' + esc(by[st].map(p => p.id).join(',')) + '" data-t="' + esc(st + ' 사진') + '">📷 ' + esc(st) + ' ' + by[st].length + '장' + (admin && by[st].some(p => p.byKind === '관리자') ? ' <span class="muted small">(관리자 ' + by[st].filter(p => p.byKind === '관리자').length + ')</span>' : '') + '</button>').join('') + '</div>';
+}
+async function showPhotos(ids, title, admin) {
+  const m = modal('<h2>' + esc(title) + '</h2><div id="phView" class="phview"><div class="loading"><div class="spin"></div>사진 불러오는 중…</div></div><div class="acts"><button class="btn ghost" id="phX">닫기</button></div>');
+  $('#phX', m.el).onclick = m.close;
+  const out = [];
+  for (const id of ids.filter(Boolean)) {
+    try { out.push(await (admin ? aapi('api_adminPhoto', id) : uapi('api_photo', id))); } catch (e) { out.push({ err: errMsg(e) }); }
+    const box = $('#phView', m.el); if (!box) return;
+    box.innerHTML = out.map(p => p.err ? '<div class="alert bad">' + esc(p.err) + '</div>' : '<figure><img src="data:' + esc(p.mime) + ';base64,' + p.data + '" alt="' + esc(p.stage) + ' 사진"><figcaption class="small muted">' + esc(p.stage + ' · ' + p.by + ' · ' + p.at) + '</figcaption></figure>').join('') + (out.length < ids.length ? '<div class="loading"><div class="spin"></div></div>' : '');
+  }
+}
+function myPhotoActs(r) {
+  const n = st => (r.photos || []).filter(p => p.stage === st).length;
+  let h = photoStrip(r, false); const b = [];
+  if (r.canPickup) b.push('<button class="btn sm pri" data-act="pickup" data-id="' + esc(r.id) + '">📷 ' + esc(r.stageOut) + ' 확인 · 사진 올리기</button>');
+  else if (r.status === '승인' && r.stageOut) h += '<div class="help">사용 시작일(' + esc(String(r.start || '').slice(0, 10)) + ')부터 [' + esc(r.stageOut) + ' 확인]을 누르고 사진을 올립니다.</div>';
+  if (r.canReturnPhoto) b.push('<button class="btn sm pri" data-act="retphoto" data-id="' + esc(r.id) + '">📷 ' + esc(r.stageIn) + ' 사진 올리기</button>');
+  if (r.canEarly) b.push('<button class="btn sm ghost" data-act="earlyret" data-id="' + esc(r.id) + '">⏪ ' + (r.room ? '조기 퇴장' : '조기 반납') + ' ' + (r.early ? '다시 ' : '') + '신청</button>');
+  const CN = r.confirmName || { out: '반출', in: '반납' };
+  if (r.status === '대여중' && !r.outOk && !r.retSubmitAt) h += '<div class="help">관리자가 사진을 확인하면 "' + esc(CN.out) + ' 확인 완료" 알림이 옵니다.</div>';
+  if (r.status === '대여중' && r.outOk) h += '<div class="small" style="color:var(--ok);margin-top:6px">✅ ' + esc(CN.out) + ' 확인 완료 · ' + esc(r.outOkAt) + '</div>';
+  if (r.status === '대여중' && r.retSubmitAt) h += '<div class="alert info">📷 ' + esc(r.stageIn) + ' 사진을 올렸습니다(' + esc(r.retSubmitAt) + '). 관리자가 확인하면 "' + esc(CN.in) + ' 확인 완료" 알림이 옵니다.</div>';
+  if (r.status === '대여중' && !r.retSubmitAt) h += '<div class="help">' + (r.room ? '사용을 마치면 [퇴장 사진 올리기]를 누릅니다. 예정보다 일찍 나가면 [조기 퇴장 신청]을 누릅니다.' : '반납할 때 [반납 사진 올리기]를 누릅니다. 예정보다 일찍 반납하려면 [조기 반납 신청]을 누릅니다.') + '</div>';
+  if (r.early) h += '<div class="alert info">⏪ ' + (r.room ? '조기 퇴장' : '조기 반납') + ' 신청 · 희망 ' + esc(r.early.at) + (r.early.note ? ' · ' + esc(r.early.note) : '') + '<div class="small muted">관리자에게 알렸습니다. (' + esc(r.early.reqAt) + ')</div></div>';
+  if (r.proofNeed && (r.status === '대기' || r.status === '승인') && n('허가 증빙') < photoMax()) b.push('<button class="btn sm ghost" data-act="proofadd" data-id="' + esc(r.id) + '">📎 허가 증빙 사진 ' + (n('허가 증빙') ? '추가' : '올리기') + '</button>');
+  return h + (b.length ? '<div class="row wrapf mt">' + b.join('') + '</div>' : '');
+}
+async function myPhotoFlow(id, which) {
+  const r = MY.list.find(x => x.id === id); if (!r) return;
+  const stage = which === 'out' ? r.stageOut : which === 'in' ? r.stageIn : '허가 증빙';
+  const have = (r.photos || []).filter(p => p.stage === stage).length;
+  const fn = which === 'out' ? 'api_pickup' : which === 'in' ? 'api_returnPhotos' : 'api_proofPhotos';
+  const desc = which === 'out' ? (r.room ? '입장할 때 실습실·강의실 상태를 찍어 올립니다. 올리면 "사용 중"이 됩니다.' : '받은 기자재 상태를 찍어 올립니다. 올리면 "대여 중"이 됩니다.')
+    : which === 'in' ? (r.room ? '퇴장할 때 정리한 실습실·강의실을 찍어 올립니다. 관리자가 확인하면 "퇴장 확인 완료" 알림이 옵니다.' : '반납할 기자재 상태를 찍어 올립니다. 관리자가 확인하면 "반납 확인 완료" 알림이 옵니다.')
+    : '허가를 받은 증빙(허가서·승인 문자 등)을 찍어 올립니다. 모든 관리자가 확인합니다.';
+  const done = await photoPicker({ title: (which === 'proof' ? '📎 ' : '📷 ') + stage + ' 사진', desc: desc + ' 1장부터 ' + (photoMax() - have) + '장까지 올릴 수 있습니다.', max: photoMax() - have,
+    onUpload: async list => { const v = await uapi(fn, id, list); const i = MY.list.findIndex(x => x.id === id); if (i >= 0) MY.list[i] = v; return v; } });
+  if (done) { toast(which === 'out' ? stage + ' 확인했습니다. ' + (r.room ? '사용 중' : '대여 중') + '입니다.' : which === 'in' ? stage + ' 사진을 올렸습니다.' : '허가 증빙 사진을 올렸습니다.', 'ok', 5000); drawMy(); }
+}
+// 신청서: 허가 증빙 사진
+function proofNeeded() { const p = V.p, t = typeById(p.typeId); return !!t && ((p.chk && p.chk.rule && p.chk.rule.special) || qtyOverMsgs(t, p.lines).length > 0); }
+function drawProof() {
+  const box = $('#proofCard'); if (!box) return; const p = V.p;
+  const need = proofNeeded();
+  p.proofs = p.proofs || [];
+  box.style.display = need ? '' : 'none'; if (!need) return;
+  box.innerHTML = '<h3>📎 허가 증빙 사진 <b class="req">*</b></h3><p class="help" style="margin-top:0">기본 대여 기간(2박 3일)을 넘거나 허가된 수량을 넘는 신청입니다. 허가를 받은 증빙(허가서·승인 문자 등) 사진을 1~' + photoMax() + '장 올립니다. 모든 관리자가 확인합니다.</p>' +
+    '<div class="phgrid">' + p.proofs.map((x, i) => '<div class="ph"><img src="' + x.preview + '" alt=""><button type="button" data-act="proofdel" data-i="' + i + '" aria-label="빼기">✕</button></div>').join('') + '</div>' +
+    (p.proofs.length < photoMax() ? '<button type="button" class="btn sm" data-act="proofpick">📷 사진 ' + (p.proofs.length ? '추가' : '올리기') + '</button>' : '');
+}
+
+/* ═════════ 2.13 · 교직원 등록(타과·부서): 검색·보기만 ═════════ */
+const isGuest = () => MODE === 'user' && !!ME && ME.kind === 'guest';
+function guestInfo() {
+  const m = modal('<h2>ℹ️ 신청 안내</h2><p style="white-space:pre-line;font-size:16px;line-height:1.6">' + esc((ME && ME.guestMsg) || '신청은 담당 사무실로 문의 바랍니다.') + '</p><div class="acts"><button class="btn pri" id="gOk">확인</button></div>');
+  $('#gOk', m.el).onclick = m.close;
+}
+
+/* ═════════ 2.13 · 관리자: 명단 올리기(공통) ═════════ */
+// opt: { title, desc, hint, preview: async rows → { html, ok }, go: async (rows, el) → 안내문, modeSel: true }
+function listImport(opt) {
+  const st = { src: 'file', rows: null };
+  const m = modal('<h2>' + esc(opt.title) + '</h2><p class="muted small" style="margin-top:0">' + esc(opt.desc || '') + '</p>' +
+    '<div class="segment" id="liSrc"><button class="on" data-src="file">엑셀 파일</button><button data-src="sheet">구글 시트 주소</button><button data-src="paste">붙여넣기</button></div><div id="liBody" class="mt"></div><div id="liPrev"></div>' +
+    (opt.modeSel ? '<label class="f"><span>방식</span><select id="liMode"><option value="add">추가만 — 기존 명단에 더하기(같은 학번은 갱신)</option><option value="replace">명단 교체 — 기존 명단을 지우고 이 명단으로 바꾸기</option></select></label>' : '') +
+    '<div class="acts"><button class="btn ghost" id="liClose">닫기</button><button class="btn pri" id="liGo" disabled>' + esc(opt.ok || '적용') + '</button></div>');
+  const body = $('#liBody', m.el), prev = $('#liPrev', m.el), goBtn = $('#liGo', m.el);
+  $('#liClose', m.el).onclick = m.close;
+  const setRows = async rows => {
+    st.rows = rows; prev.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>확인 중…</div>';
+    try { const r = await opt.preview(rows); prev.innerHTML = r.html; goBtn.disabled = !r.ok; } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; goBtn.disabled = true; }
+  };
+  const drawSrc = () => {
+    $$('#liSrc button', m.el).forEach(b => b.classList.toggle('on', b.dataset.src === st.src)); prev.innerHTML = ''; goBtn.disabled = true;
+    if (st.src === 'file') {
+      body.innerHTML = '<label class="drop" id="liDrop"><input type="file" id="liFile" accept=".xlsx,.xls,.csv" hidden>엑셀(.xlsx, .xls) 또는 CSV 파일을 여기로 끌어 놓거나 눌러서 선택합니다.</label>';
+      const drop = $('#liDrop', m.el), inp = $('#liFile', m.el);
+      const read = async file => { try { const X = await loadXlsx(); const wb = X.read(await file.arrayBuffer(), { type: 'array' }); drop.textContent = '📄 ' + file.name; setRows(parseTableClient(X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' }))); } catch (e) { toast('파일을 읽지 못했습니다: ' + errMsg(e), 'bad'); } };
+      inp.onchange = () => { if (inp.files[0]) read(inp.files[0]); };
+      drop.ondragover = e => { e.preventDefault(); drop.classList.add('on'); }; drop.ondragleave = () => drop.classList.remove('on');
+      drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
+    } else if (st.src === 'sheet') {
+      body.innerHTML = '<div class="row"><input id="liUrl" placeholder="https://docs.google.com/spreadsheets/d/…" style="flex:1"><button class="btn" id="liLoad">불러오기</button></div><div class="help">' + esc(ownerTxt()) + ' 계정이 볼 수 있는 시트여야 합니다.</div>';
+      $('#liLoad', m.el).onclick = async () => { const u = $('#liUrl', m.el).value.trim(); if (!u) return; prev.innerHTML = '<div class="loading" style="padding:14px 0"><div class="spin"></div>시트 읽는 중…</div>'; try { setRows(await aapi('api_adminReadSheet', u)); } catch (e) { prev.innerHTML = '<div class="alert bad">' + esc(errMsg(e)) + '</div>'; } };
+    } else {
+      body.innerHTML = '<textarea id="liPaste" rows="7" placeholder="' + esc(opt.hint || '20231234\t홍길동') + '"></textarea><button class="btn mt" id="liParse">확인</button>';
+      $('#liParse', m.el).onclick = () => setRows(parseTableClient($('#liPaste', m.el).value.split(/\r?\n/).map(l => l.split(/\t|,/))));
+    }
+  };
+  $$('#liSrc button', m.el).forEach(b => { b.onclick = () => { st.src = b.dataset.src; drawSrc(); }; });
+  goBtn.onclick = async () => {
+    goBtn.disabled = true; goBtn.textContent = '처리 중…';
+    try { const msg = await opt.go(st.rows, $('#liMode', m.el) ? $('#liMode', m.el).value : 'add'); m.close(); if (msg) toast(msg, 'ok', 6000); }
+    catch (e) { toast(errMsg(e), 'bad'); goBtn.disabled = false; goBtn.textContent = opt.ok || '적용'; }
+  };
+  drawSrc();
+}
+
+/* ═════════ 2.13 · 관리자: 로그인 스위치 · 졸업생 · 휴학 ═════════ */
+function loginBanner() {
+  const C = ADM.cfg || {}; const on = C.userLogin !== false;
+  return '<div class="loginsw ' + (on ? 'on' : 'off') + '"><div class="grow"><b>' + (on ? '🔓 사용자 로그인 허용 중' : '🔒 사용자 로그인 전체 제한 중') + '</b><div class="small muted">' + (on ? '학생·교직원이 로그인·가입할 수 있습니다.' : '학생·교직원 모두 로그인·가입할 수 없습니다. 로그인 화면 안내: ' + esc(C.loginClosedMsg || '')) + (isSuper() ? '' : ' (최고관리자만 바꿀 수 있습니다)') + '</div></div>' +
+    (isSuper() ? '<button class="btn sm ' + (on ? 'bad' : 'pri') + '" data-act="loginsw" data-on="' + (on ? 'N' : 'Y') + '">' + (on ? '전체 로그인 제한' : '로그인 허용') + '</button>' : '') + '</div>';
+}
+function graduateMenu() {
+  const m = modal('<h2>🎓 졸업생 정리</h2><p class="muted small" style="margin-top:0">졸업생 명단(학번·이름)을 올리면 사용자 명단에서 삭제되고 로그인할 수 없습니다. 졸업생 목록에 남아 있어 나중에 명단을 다시 가져와도 자동으로 빠집니다. 지난 신청 기록은 지우지 않습니다.</p>' +
+    '<div class="row wrapf"><button class="btn pri" id="gUp">📥 졸업생 명단 올리기</button><button class="btn ghost" id="gList">졸업생 목록 보기</button></div><div class="acts"><button class="btn ghost" id="gX">닫기</button></div>');
+  $('#gX', m.el).onclick = m.close;
+  $('#gUp', m.el).onclick = () => { m.close(); listImport({ title: '🎓 졸업생 명단 올리기', desc: '학번·이름 두 열이 있으면 됩니다. 확인하면 사용자 명단에서 바로 삭제됩니다.', ok: '삭제하고 졸업 처리',
+    preview: async rows => { const pv = await aapi('api_adminGraduatePreview', rows); return { ok: pv.matched > 0 || pv.total > 0, html: '<div class="alert ' + (pv.matched ? 'warn' : 'info') + '">읽은 사람 <b>' + pv.total + '명</b> · 사용자 명단에 있어 삭제될 사람 <b>' + pv.matched + '명</b> · 명단에 없음 ' + pv.notFound + '명' + (pv.already ? ' · 이미 졸업 처리 ' + pv.already + '명' : '') + (pv.invalidCount ? '\n건너뛴 줄 ' + pv.invalidCount + '개' : '') + (pv.nameDiff.length ? '\n이름이 다른 사람: ' + pv.nameDiff.join(', ') : '') + '</div>' + (pv.sample.length ? '<div class="small muted">예: ' + pv.sample.map(x => esc(x.studentId + ' ' + x.name)).join(', ') + '</div>' : '') }; },
+    go: async rows => { const r = await aapi('api_adminGraduate', rows); await admUsers(); return '졸업 처리 ' + r.total + '명 · 명단에서 삭제 ' + r.removed + '명'; } }); };
+  $('#gList', m.el).onclick = async () => {
+    m.close(); let L2; try { L2 = (await aapi('api_adminGraduates')).list; } catch (e) { toast(errMsg(e), 'bad'); return; }
+    const m2 = modal('<h2>🎓 졸업생 목록 ' + L2.length + '명</h2><p class="muted small" style="margin-top:0">잘못 올린 사람은 [해제]하면 다시 명단에 추가할 수 있습니다.</p><div class="scroll" style="max-height:50vh"><table class="tbl">' + (L2.map(g => '<tr><td><b>' + esc(g.name) + '</b> <span class="muted small">' + esc(g.studentId) + '</span><div class="small muted">' + esc(g.at + ' · ' + g.by) + '</div></td><td style="text-align:right"><button class="btn sm ghost" data-ug="' + esc(g.studentId) + '">해제</button></td></tr>').join('') || '<tr><td class="muted">졸업생이 없습니다.</td></tr>') + '</table></div><div class="acts"><button class="btn ghost" id="g2X">닫기</button></div>');
+    $('#g2X', m2.el).onclick = m2.close;
+    $$('[data-ug]', m2.el).forEach(b => { b.onclick = async () => { try { await aapi('api_adminUngraduate', [b.dataset.ug]); b.closest('tr').remove(); toast('해제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } }; });
+  };
+}
+function drawLeave() {
+  const box = $('#leaveBox'); if (!box || !ADM.users) return;
+  const list = ADM.users.list.filter(u => u.onLeave);
+  box.innerHTML = '<div class="card"><div class="row wrapf"><h3 class="grow" style="margin:0">🎒 휴학자 <span class="dot">' + list.length + '</span></h3><button class="btn sm" data-act="lvimport">📥 휴학자 명단 올리기</button></div>' +
+    '<p class="help" style="margin-top:4px">휴학자로 등록하면 로그인·가입·자동 로그인이 모두 막히고 "' + esc(L('msg.leave', '휴학으로 로그인할 수 없습니다.')) + '"가 표시됩니다. 복학하면 [해제]합니다.</p>' +
+    '<div class="row"><input id="lvUser" list="lvUsers" placeholder="학번 또는 이름으로 찾기" autocomplete="off" style="flex:1"><datalist id="lvUsers">' + ADM.users.list.filter(u => !u.onLeave && u.kind !== 'staff' && u.kind !== 'guest').map(u => '<option value="' + esc(u.studentId + ' ' + u.name) + '"></option>').join('') + '</datalist><button class="btn pri" data-act="lvadd">휴학 등록</button></div>' +
+    (list.length ? '<table class="tbl mt">' + list.map(u => '<tr><td><b>' + esc(u.name) + '</b> <span class="muted small">' + esc(u.studentId) + '</span> <span class="pill warn">휴학</span></td><td style="text-align:right"><button class="btn sm ghost" data-act="lvoff" data-id="' + esc(u.studentId) + '">해제</button></td></tr>').join('') + '</table>' : '<div class="muted small mt">휴학자가 없습니다.</div>') + '</div>';
+}
+
+/* ═════════ 2.13 · 관리자: 드론 자격 ═════════ */
+function droneFix(rows, no) { // 셋째 칸에 "3종"·"자격증"을 적으면 자격증으로 읽습니다.
+  return no ? rows : rows.map(r => { const x = Object.assign({}, r); [['grade', x.grade], ['reason', x.reason]].forEach(([k, v]) => { if (!x.license && /종|자격/.test(String(v || ''))) { x.license = String(v).trim(); if (k === 'grade') x.grade = ''; } }); return x; });
+}
+async function admDrone() {
+  admBox('<div class="loading"><div class="spin"></div>불러오는 중…</div>');
+  try { ADM.drone = await aapi('api_adminDrone'); if (!ADM.users || Date.now() - (ADM.usersAt || 0) > 60000) setUsers(await aapi('api_adminUsers')); } catch (e) { admBox('<div class="alert bad">' + esc(needServerMsg(errMsg(e))) + '</div>'); return; }
+  drawDrone();
+}
+function drawDrone() {
+  const D = ADM.drone; if (!D || !$('#adm')) return;
+  const its = D.items.filter(i => (allTypes().find(t => t.id === i.typeId) || {}).mode !== 'hours');
+  const okN = D.ok.filter(r => r.eligible).length;
+  admBox('<div class="alert ' + (D.on ? 'info' : 'warn') + '">' + (D.on ? '🚁 <b>' + esc(D.req) + '</b>: 이 표시가 붙은 품목은 <b>명단</b>에 있고 <b>제외 명단</b>에 없으며, 성적이 <b>' + esc(D.minGrade) + ' 이상</b>(4.5 만점)이거나 <b>무선조종비행장치 3종 이상</b> 자격이 있는 사람만 신청할 수 있습니다(성적·자격 칸이 모두 비었으면 이수만 확인). 아니면 학생 화면에 "' + esc(D.msg) + '"가 표시됩니다. ' + esc(((ADM.cfg || {}).kindNames || {}).staff || '학과 교직원') + '은 면제입니다.' : '기준 성적이 비어 있어 드론 자격 검사를 하지 않습니다. 아래에서 기준 성적을 넣으면 시작됩니다.') + '</div>' +
+    '<div class="two mt"><div class="stack">' +
+    '<div class="card"><h3 style="margin-top:0">기준</h3><div class="row"><label class="f" style="width:150px;margin-top:0"><span>기준 성적 (4.5 만점)</span><input id="drMin" inputmode="decimal" value="' + esc(D.minGrade) + '" placeholder="예) 3.5"' + (D.super ? '' : ' readonly') + '></label><label class="f grow" style="margin-top:0"><span>미달 안내 문구</span><input id="drMsg" value="' + esc(D.msg) + '" placeholder="예) 드론 교과목 미이수 및 성적미달로 승인 불가"' + (D.super ? '' : ' readonly') + '></label></div>' + (D.super ? '<button class="btn sm pri mt" data-act="drsave">저장</button>' : '<div class="help">최고관리자만 바꿀 수 있습니다.</div>') + '</div>' +
+    '<div class="card"><h3 style="margin-top:0">🚁 ' + esc(D.req) + ' 품목 <span class="dot">' + D.items.filter(i => i.drone).length + '</span></h3><div class="checks" id="drItems" style="max-height:260px;overflow:auto">' + its.map(i => '<label><input type="checkbox" value="' + esc(i.id) + '"' + (i.drone ? ' checked' : '') + '>' + esc(i.name) + ' <span class="muted small">' + esc(i.category) + '</span></label>').join('') + '</div><button class="btn sm pri mt" data-act="dritems">품목 저장</button><div class="help">짐벌(DJI RS 등)은 체크하지 않습니다. 품목 수정 창에서도 바꿀 수 있습니다.</div></div>' +
+    '</div><div class="stack">' +
+    '<div class="card"><div class="row wrapf"><h3 class="grow" style="margin:0">✅ 이수자 · 자격취득자 명단 <span class="dot">' + D.ok.length + '</span></h3><button class="btn sm pri" data-act="drimport" data-l="ok">📥 명단 올리기</button></div><div class="help">학번·이름·성적(또는 자격증 종류: 1종·2종·3종) 열. 대여 가능 ' + okN + '명.</div>' +
+      '<div class="scroll" style="max-height:300px"><table class="tbl mt">' + (D.ok.map(r => '<tr><td><b>' + esc(r.name) + '</b> <span class="muted small">' + esc(r.studentId) + '</span></td><td>' + (r.grade !== '' ? esc(r.grade) : '') + (r.license ? (r.grade !== '' ? ' · ' : '') + '🪪 ' + esc(r.license) : '') + (r.grade === '' && !r.license ? '<span class="muted small">이수만</span>' : '') + '</td><td>' + (r.eligible ? '<span class="pill ok">가능</span>' : '<span class="pill bad">불가</span>') + '</td><td style="text-align:right"><button class="btn sm ghost" data-act="drdel" data-l="ok" data-id="' + esc(r.studentId) + '">삭제</button></td></tr>').join('') || '<tr><td class="muted">이수 명단이 없습니다.</td></tr>') + '</table></div></div>' +
+    '<div class="card"><div class="row wrapf"><h3 class="grow" style="margin:0">⛔ 제외 명단 <span class="dot">' + D.no.length + '</span></h3><button class="btn sm" data-act="drimport" data-l="no">📥 명단 올리기</button></div><div class="help">이수 명단에 있어도 빌릴 수 없는 사람(미이수·성적 미달 등).</div>' +
+      '<div class="row mt"><input id="drNoUser" list="drUsers" placeholder="학번 또는 이름" autocomplete="off" style="flex:1"><datalist id="drUsers">' + ADM.users.list.map(u => '<option value="' + esc(u.studentId + ' ' + u.name) + '"></option>').join('') + '</datalist><input id="drNoWhy" placeholder="사유 예) 성적 미달" style="width:140px"><button class="btn pri" data-act="drnoadd">추가</button></div>' +
+      '<table class="tbl mt">' + (D.no.map(r => '<tr><td><b>' + esc(r.name) + '</b> <span class="muted small">' + esc(r.studentId) + '</span><div class="small muted">' + esc(r.reason + ' · ' + r.by + ' · ' + r.addedAt) + '</div></td><td style="text-align:right"><button class="btn sm ghost" data-act="drdel" data-l="no" data-id="' + esc(r.studentId) + '">해제</button></td></tr>').join('') || '<tr><td class="muted">제외 명단이 없습니다.</td></tr>') + '</table></div>' +
+    '</div></div>');
+}
+
+/* ═════════ 2.13 · 관리자: 사용 기록(최고관리자 전용) ═════════ */
+async function admRecords() {
+  if (!isSuper()) { admBox('<div class="alert bad">최고관리자만 볼 수 있습니다.</div>'); return; }
+  ADM.recf = ADM.recf || { term: '', from: '', to: '', action: '', q: '', studentId: '' };
+  admBox('<div class="loading"><div class="spin"></div>기록 불러오는 중…</div>');
+  try { ADM.rec = await aapi('api_adminRecords', ADM.recf); } catch (e) { admBox('<div class="alert bad">' + esc(needServerMsg(errMsg(e))) + '</div>'); return; }
+  drawRecords();
+}
+function drawRecords() {
+  const R = ADM.rec, f = ADM.recf; if (!R || !$('#adm')) return;
+  f.term = R.term;
+  const show = ['일시', '동작', '상태', '이름', '유형', '품목', '대여기간', '처리자', '사유·메모'];
+  admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">📜 사용 기록</b> <span class="pill warn">최고관리자 전용</span><div class="muted small">모든 신청·승인·반려·수령/입장·반납/퇴장·취소·삭제·사진 기록을 학기별로 보관합니다. 사용일로부터 ' + R.months + '개월이 지난 기록과 사진은 자동 삭제됩니다.</div></div>' +
+    '<a class="btn ghost" href="' + esc(R.url) + '" target="_blank" rel="noopener">구글 시트로 열기</a><button class="btn" data-act="recxlsx">📥 엑셀 내려받기</button></div>' +
+    '<div class="card mt"><div class="row wrapf"><label class="f" style="margin:0;width:140px"><span>학기</span><select id="rcTerm">' + R.terms.map(t => '<option' + (t === R.term ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>' +
+    '<label class="f" style="margin:0"><span>시작일</span><input type="date" id="rcFrom" value="' + esc(f.from) + '"></label><label class="f" style="margin:0"><span>종료일</span><input type="date" id="rcTo" value="' + esc(f.to) + '"></label>' +
+    '<label class="f" style="margin:0;width:150px"><span>동작</span><select id="rcAct"><option value="">전체</option>' + R.actions.map(a => '<option' + (a === f.action ? ' selected' : '') + '>' + esc(a) + '</option>').join('') + '</select></label>' +
+    '<label class="f grow" style="margin:0;min-width:160px"><span>검색</span><input id="rcQ" value="' + esc(f.q) + '" placeholder="이름·학번·신청번호·품목"></label>' +
+    '<button class="btn pri" data-act="recgo" style="align-self:flex-end">검색</button><button class="btn ghost" data-act="recreset" style="align-self:flex-end">초기화</button></div>' +
+    (f.studentId ? '<div class="alert info mt">👤 ' + esc(f.studentId) + ' 의 기록만 보는 중 <a href="#" data-act="recperson" data-id="">전체 보기</a></div>' : '') + '</div>' +
+    '<div class="small muted" style="margin:8px 0">' + R.total + '건' + (R.total > R.rows.length ? ' (최근 ' + R.rows.length + '건 표시)' : '') + ' · 이 학기 전체 ' + R.all + '건</div>' +
+    '<div class="card scroll"><table class="tbl rectbl"><tr>' + show.map(c => '<th>' + esc(c) + '</th>').join('') + '<th>사진</th></tr>' +
+    (R.rows.map(x => '<tr>' + show.map(c => c === '이름' ? '<td><a href="#" data-act="recperson" data-id="' + esc(x['학번']) + '">' + esc(x['이름']) + '</a><div class="small muted">' + esc(x['학번'] + (x['구분'] ? ' · ' + x['구분'] : '')) + '</div></td>' : c === '일시' ? '<td class="small">' + esc(x['일시']) + '<div class="muted">' + esc(x['신청번호']) + '</div></td>' : '<td class="small">' + esc(x[c]) + '</td>').join('') +
+      '<td>' + (x['사진'] ? '<button class="btn sm ghost" data-act="recphotos" data-id="' + esc(x['신청번호']) + '">📷 ' + esc(x['사진']) + '</button>' : '') + '</td></tr>').join('') || '<tr><td colspan="10" class="muted">기록이 없습니다.</td></tr>') + '</table></div>');
+}
+
+/* ═════════ 2.13 · 관리자: 로그인 기기 ═════════ */
+async function drawDevices() {
+  const box = $('#devBox'); if (!box) return;
+  let D; try { D = await aapi('api_adminDevices'); } catch (e) { box.innerHTML = '<div class="alert bad">' + esc(needServerMsg(errMsg(e))) + '</div>'; return; }
+  if (!$('#devBox')) return;
+  $('#devBox').innerHTML = '<div class="card"><h3 style="margin-top:0">💻 로그인된 기기 <span class="dot">' + D.list.length + '</span></h3><p class="help" style="margin-top:0">최고관리자 계정은 최대 ' + D.max + '대까지 동시에 로그인할 수 있습니다. 넘으면 가장 오래 사용하지 않은 기기가 자동으로 로그아웃됩니다.' + (isSuper() ? '' : ' 내 기기만 보입니다.') + '</p>' +
+    '<table class="tbl">' + D.list.map(d => '<tr><td><b>' + esc(d.device || '기기') + '</b>' + (d.me ? ' <span class="pill ok">이 기기</span>' : '') + '<div class="small muted">' + esc(d.email) + ' · 마지막 사용 ' + esc(d.lastAt || d.createdAt) + '</div></td><td style="text-align:right">' + (d.me ? '' : '<button class="btn sm ghost" data-act="devout" data-id="' + esc(d.id) + '">로그아웃</button>') + '</td></tr>').join('') + '</table></div>';
+}
+
+function earlyModal(r) {
+  const nm = r.room ? '조기 퇴장' : '조기 반납';
+  const n = new Date(Date.now() + 9 * 3600e3), pad2 = v => String(v).padStart(2, '0');
+  const def = n.toISOString().slice(0, 11) + pad2(Math.min(23, n.getUTCHours() + 1)) + ':00';
+  const max = String(r.end || '').replace(' ', 'T');
+  const m = modal('<h2>⏪ ' + nm + ' 신청</h2><p class="muted small" style="margin-top:0">예정 ' + (r.room ? '퇴장' : '반납') + ' 시각(' + esc(r.end) + ')보다 일찍 ' + (r.room ? '퇴장' : '반납') + '할 때 신청합니다. 관리자에게 바로 알림이 갑니다.</p>' +
+    '<label class="f"><span>희망 시각 <b class="req">*</b></span><input type="datetime-local" id="eAt" step="600" value="' + esc(def < max ? def : '') + '"' + (max ? ' max="' + esc(max) + '"' : '') + '></label>' +
+    '<label class="f"><span>사유 (선택)</span><textarea id="eNote" rows="2" placeholder="예) 촬영이 일찍 끝났습니다."></textarea></label>' +
+    '<div class="acts"><button class="btn ghost" id="eNo">취소</button><button class="btn pri" id="eOk">' + nm + ' 신청</button></div>');
+  $('#eNo', m.el).onclick = m.close;
+  $('#eOk', m.el).onclick = async () => {
+    const at = $('#eAt', m.el).value; if (!at) { toast('희망 시각을 선택해야 합니다.', 'bad'); return; }
+    const b = $('#eOk', m.el); b.disabled = true;
+    try { const v = await uapi('api_earlyReturn', r.id, at, $('#eNote', m.el).value.trim()); const i = MY.list.findIndex(x => x.id === r.id); if (i >= 0) MY.list[i] = v; m.close(); toast(nm + '을 신청했습니다. 관리자에게 알렸습니다.', 'ok', 5000); drawMy(); }
+    catch (e) { toast(errMsg(e), 'bad', 6000); b.disabled = false; }
+  };
+}
+Object.assign(ACT, {
+  earlyret: el => { const r = MY.list.find(x => x.id === el.dataset.id); if (r) earlyModal(r); },
+  aconfirm: async el => {
+    const cn = el.dataset.w || '반출';
+    if (!(await confirmBox(el.dataset.id + ' ' + cn + ' 확인을 하시겠습니까?\n신청자에게 "' + cn + ' 확인 완료" 알림이 갑니다.'))) return;
+    try { const r = await aapi('api_adminConfirmOut', [el.dataset.id]); if (r.ok.length) toast(cn + ' 확인 완료 알림을 보냈습니다.', 'ok'); r.fail.forEach(x => toast(x, 'bad', 6000)); loadAdmReq(); } catch (e) { toast(needServerMsg(errMsg(e)), 'bad'); }
+  },
+  pickup: el => myPhotoFlow(el.dataset.id, 'out'),
+  retphoto: el => myPhotoFlow(el.dataset.id, 'in'),
+  proofadd: el => myPhotoFlow(el.dataset.id, 'proof'),
+  uphotos: el => showPhotos(el.dataset.ids.split(','), el.dataset.t, false),
+  aphotos: el => showPhotos(el.dataset.ids.split(','), el.dataset.t, true),
+  proofpick: async () => { const p = V.p; const list = await photoPicker({ title: '📎 허가 증빙 사진', desc: '허가를 받은 증빙(허가서·승인 문자 등) 사진을 고릅니다.', max: photoMax() - (p.proofs || []).length, ok: '넣기' }); if (list) { p.proofs = (p.proofs || []).concat(list); drawProof(); } },
+  proofdel: el => { (V.p.proofs || []).splice(Number(el.dataset.i), 1); drawProof(); },
+  aphotoadd: async el => {
+    const x = (ADM.data.list || []).find(r => r.id === el.dataset.id); if (!x) return;
+    const ws = [['out', x.stageOut], ['in', x.stageIn]].concat(x.proofNeed ? [['proof', '허가 증빙']] : []);
+    const m = modal('<h2>📷 사진 추가 — ' + esc(x.id) + '</h2><p class="muted small" style="margin-top:0">학생이 사진을 못 올렸을 때 관리자가 올립니다. 단계마다 최대 ' + photoMax() + '장(학생·관리자 합계)입니다.</p><div class="row wrapf">' + ws.map(w => '<button class="btn" data-w="' + w[0] + '">' + esc(w[1]) + ' 사진 (' + (x.photos || []).filter(p => p.stage === w[1]).length + '장)</button>').join('') + '</div><div class="acts"><button class="btn ghost" id="apX">닫기</button></div>');
+    $('#apX', m.el).onclick = m.close;
+    $$('[data-w]', m.el).forEach(b => { b.onclick = async () => { const w = ws.find(y => y[0] === b.dataset.w); const have = (x.photos || []).filter(p => p.stage === w[1]).length; m.close();
+      const ok = await photoPicker({ title: '📷 ' + w[1] + ' 사진 추가 (관리자)', max: photoMax() - have, onUpload: list => aapi('api_adminAddPhotos', x.id, w[0], list) });
+      if (ok) { toast(w[1] + ' 사진을 추가했습니다.', 'ok'); loadAdmReq(); } }; });
+  },
+  loginsw: async el => {
+    const on = el.dataset.on === 'Y';
+    let msg;
+    if (!on) { msg = await promptBox('사용자 로그인 전체 제한', { desc: '학생·교직원 모두 로그인·가입할 수 없게 됩니다. 로그인 화면에 보일 안내를 적습니다(비우면 기본 문구).', label: '안내 문구', value: (ADM.cfg.loginClosedMsg || ''), ok: '전체 로그인 제한', danger: true }); if (msg === null) return; }
+    else if (!(await confirmBox('사용자 로그인을 다시 허용하시겠습니까?'))) return;
+    try { const r = await aapi('api_adminSetUserLogin', on, msg); ADM.cfg.userLogin = r.userLogin; ADM.cfg.loginClosedMsg = r.msg; toast(on ? '로그인을 허용했습니다.' : '사용자 로그인을 전체 제한했습니다.', 'ok'); drawUsers(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  ugrad: () => graduateMenu(),
+  lvadd: async () => {
+    const u = rPickUser($('#lvUser').value); if (!u || u === 'many') { toast(u === 'many' ? '같은 이름이 여러 명입니다. 학번으로 고릅니다.' : '사용자 명단에서 고릅니다.', 'bad'); return; }
+    if (!(await confirmBox(u.name + '(' + u.studentId + ')을(를) 휴학자로 등록하시겠습니까?\n로그인이 바로 끊기고 로그인할 수 없습니다.'))) return;
+    try { await aapi('api_adminLeave', [u.studentId], true); setUsers(await aapi('api_adminUsers')); drawLeave(); toast('휴학자로 등록했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  lvoff: async el => { try { await aapi('api_adminLeave', [el.dataset.id], false); setUsers(await aapi('api_adminUsers')); drawLeave(); toast('휴학을 해제했습니다.', 'ok'); } catch (e) { toast(errMsg(e), 'bad'); } },
+  lvimport: () => listImport({ title: '🎒 휴학자 명단 올리기', desc: '학번·이름 두 열이 있으면 됩니다. 사용자 명단에 있는 사람을 휴학으로 바꿉니다.', ok: '휴학 등록',
+    preview: async rows => { const n = rows.filter(r => r.studentId && r.name).length; const have = rows.filter(r => ADM.users.list.some(u => u.studentId === String(r.studentId).trim())).length; return { ok: have > 0, html: '<div class="alert ' + (have ? 'warn' : 'bad') + '">읽은 사람 <b>' + n + '명</b> · 사용자 명단에 있어 휴학 등록될 사람 <b>' + have + '명</b></div>' }; },
+    go: async rows => { const r = await aapi('api_adminLeaveImport', rows); setUsers(await aapi('api_adminUsers')); drawLeave(); return '휴학 등록 ' + r.changed + '명' + (r.notFoundCount ? ' · 명단에 없음 ' + r.notFoundCount + '명' : ''); } }),
+  drsave: async () => { try { await aapi('api_adminSaveSettings', { droneMinGrade: $('#drMin').value.trim(), droneMsg: $('#drMsg').value.trim() }); toast('저장했습니다.', 'ok'); admDrone(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  dritems: async () => { try { const r = await aapi('api_adminDroneItems', $$('#drItems input').filter(x => x.checked).map(x => x.value)); toast('저장했습니다. (' + r.changed + '개 변경)', 'ok'); await loadCfg(); admDrone(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  drimport: el => { const no = el.dataset.l === 'no'; listImport({ title: no ? '⛔ 드론 제외 명단 올리기' : '✅ 드론 이수 명단 올리기', modeSel: true, ok: '적용',
+    desc: no ? '학번·이름(·사유) 열. 명단에 있어도 이 명단의 사람은 드론을 빌릴 수 없습니다.' : '학번·이름·성적 열. 무선조종비행장치 자격취득자는 성적 칸(또는 "자격증" 열)에 "3종"처럼 적습니다. 머리글에 "성적"·"자격증"이 있으면 자동으로 찾습니다.',
+    hint: no ? '20231234\t홍길동\t성적 미달' : '20231234\t홍길동\t3.8\n20231235\t김철수\t3종',
+    preview: async rows => { const v = droneFix(rows, no).filter(r => r.studentId && r.name); return { ok: v.length > 0, html: '<div class="alert ' + (v.length ? 'ok' : 'bad') + '">읽은 사람 <b>' + v.length + '명</b>' + (!no ? ' · 성적 ' + v.filter(r => r.grade).length + '명 · 자격증 ' + v.filter(r => r.license).length + '명' : '') + '</div>' + (v.length ? '<div class="small muted">예: ' + v.slice(0, 5).map(x => esc(x.studentId + ' ' + x.name + (no ? (x.reason ? ' ' + x.reason : '') : (x.grade ? ' ' + x.grade : '') + (x.license ? ' ' + x.license : '')))).join(', ') + '</div>' : '') }; },
+    go: async (rows, mode) => { const r = await aapi('api_adminDroneImport', { list: no ? 'no' : 'ok', mode: mode, rows: droneFix(rows, no) }); admDrone(); return '추가 ' + r.added + '명 · 갱신 ' + r.updated + '명' + (r.invalid ? ' · 건너뜀 ' + r.invalid + '줄' : ''); } }); },
+  drdel: async el => { if (!(await confirmBox(el.dataset.id + '을(를) ' + (el.dataset.l === 'no' ? '제외 명단에서 해제' : '이수 명단에서 삭제') + '하시겠습니까?'))) return; try { await aapi('api_adminDroneDelete', el.dataset.l, [el.dataset.id]); admDrone(); } catch (e) { toast(errMsg(e), 'bad'); } },
+  drnoadd: async () => {
+    const u = rPickUser($('#drNoUser').value); if (!u || u === 'many') { toast('사용자 명단에서 고릅니다.', 'bad'); return; }
+    try { await aapi('api_adminDroneImport', { list: 'no', mode: 'add', rows: [{ studentId: u.studentId, name: u.name, reason: $('#drNoWhy').value.trim() }] }); toast('제외 명단에 추가했습니다.', 'ok'); admDrone(); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  recgo: () => { const f = ADM.recf; f.term = $('#rcTerm').value; f.from = $('#rcFrom').value; f.to = $('#rcTo').value; f.action = $('#rcAct').value; f.q = $('#rcQ').value.trim(); admRecords(); },
+  recreset: () => { ADM.recf = { term: ADM.recf.term, from: '', to: '', action: '', q: '', studentId: '' }; admRecords(); },
+  recperson: el => { ADM.recf.studentId = el.dataset.id || ''; admRecords(); },
+  recphotos: async el => { try { const r = await aapi('api_adminRecordPhotos', el.dataset.id); if (!r.list.length) { toast('보관 기간이 지나 사진이 삭제되었습니다.', 'bad'); return; } showPhotos(r.list.map(p => p.id), el.dataset.id + ' 사진 ' + r.list.length + '장', true); } catch (e) { toast(errMsg(e), 'bad'); } },
+  recxlsx: async () => {
+    const R = ADM.rec; if (!R || !R.rows.length) { toast('내려받을 기록이 없습니다.', 'bad'); return; }
+    try { const X = await loadXlsx(); const ws = X.utils.json_to_sheet(R.rows, { header: R.cols }); const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, R.term); X.writeFile(wb, 'usage-records-' + R.term.replace('학기', '') + '.xlsx'); } catch (e) { toast(errMsg(e), 'bad'); }
+  },
+  devout: async el => { if (!(await confirmBox('이 기기를 로그아웃하시겠습니까?'))) return; try { await aapi('api_adminDropDevice', el.dataset.id); toast('로그아웃했습니다.', 'ok'); drawDevices(); } catch (e) { toast(errMsg(e), 'bad'); } },
+});
+['addcart', 'pick2cart', 'pick2apply', 'cart2apply'].forEach(k => { const f = ACT[k]; if (f) ACT[k] = (...a) => (isGuest() ? guestInfo() : f(...a)); });
+
 async function bootAdmin() {
   applyTheme();
   if (!API_OK) { viewConfigError(); return; }
   ADM.token = store.get('atoken', '');
-  if (ADM.token) { try { ADM.me = await rpc('api_adminMe', ADM.token); } catch (e) { if (/AUTH_REQUIRED/.test(errMsg(e))) { ADM.token = ''; store.set('atoken', ''); } else { viewFatal(e); return; } } }
-  if (!ADM.token) { viewAdminLogin(); return; }
+  let kickMsg = '';
+  if (ADM.token) { try { ADM.me = await rpc('api_adminMe', ADM.token); } catch (e) { if (/AUTH_REQUIRED/.test(errMsg(e))) { kickMsg = (errMsg(e).split('AUTH_REQUIRED:')[1] || '').trim(); ADM.token = ''; store.set('atoken', ''); } else { viewFatal(e); return; } } }
+  if (!ADM.token) { viewAdminLogin(); if (kickMsg) toast(kickMsg, 'bad', 8000); return; }
   await viewAdmin(); startAdminPoll();
 }
 window.addEventListener('hashchange', () => { const h = location.hash.replace('#', ''); if (MODE === 'user' && ME && ['my', 'board', 'guide', 'cart', 'account'].indexOf(h) >= 0) go(h); });
