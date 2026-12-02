@@ -424,7 +424,7 @@ function viewJoin(p) {
       '<label class="f"><span>비밀번호 (6자 이상) <b class="req">*</b></span><input id="jPw" type="password" autocomplete="new-password"></label>' +
       '<label class="f"><span>비밀번호 확인 <b class="req">*</b></span><input id="jPw2" type="password" autocomplete="new-password"></label>' +
       '<label class="f"><span>' + esc(L('field.phone', '연락처')) + ' <b class="req">*</b></span><input id="jPh" type="tel" inputmode="tel" placeholder="010-0000-0000"></label>' +
-      '<label class="check"><input type="checkbox" id="jAgree"><span>개인정보(이름·학번·연락처·이메일·대여 증빙 사진) 수집·이용에 동의합니다. <span class="muted small">대여 관리와 알림 목적으로만 쓰이며, 사용 기록과 사진은 사용일로부터 12개월 보관 후 자동 삭제됩니다.</span></span></label>' +
+      '<label class="check"><input type="checkbox" id="jAgree"><span>개인정보(이름·학번·연락처·이메일·대여 증빙 사진) 수집·이용에 동의합니다. <span class="muted small">대여 관리와 알림 목적으로만 쓰이며, 사용일로부터 사용 기록은 ' + ((B && B.retention && B.retention.record) || 12) + '개월, 사진은 ' + ((B && B.retention && B.retention.photo) || 6) + '개월 보관 후 자동 삭제됩니다.</span></span></label>' +
       '<button class="btn pri block mt" data-act="joindo">가입하고 시작하기</button>';
   }
   h += '<div id="jMsg"></div></div><div class="center mt"><button class="linkbtn" data-act="tologin">이미 가입했다면 로그인</button></div></div>';
@@ -2610,7 +2610,7 @@ function drawRecords() {
   const R = ADM.rec, f = ADM.recf; if (!R || !$('#adm')) return;
   f.term = R.term;
   const show = ['일시', '동작', '상태', '이름', '유형', '품목', '대여기간', '처리자', '사유·메모'];
-  admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">📜 사용 기록</b> <span class="pill warn">최고관리자 전용</span><div class="muted small">모든 신청·승인·반려·수령/입장·반납/퇴장·취소·삭제·사진 기록을 학기별로 보관합니다. 사용일로부터 ' + R.months + '개월이 지난 기록과 사진은 자동 삭제됩니다.</div></div>' +
+  admBox('<div class="row wrapf"><div class="grow"><b style="font-size:16px">📜 사용 기록</b> <span class="pill warn">최고관리자 전용</span><div class="muted small">모든 신청·승인·반려·수령/입장·반납/퇴장·취소·삭제·사진 기록을 학기별로 보관합니다. 사용일로부터 기록은 ' + R.months + '개월, 사진은 ' + (R.photoMonths || R.months) + '개월이 지나면 자동 삭제됩니다.</div></div>' +
     '<a class="btn ghost" href="' + esc(R.url) + '" target="_blank" rel="noopener">구글 시트로 열기</a><button class="btn" data-act="recxlsx">📥 엑셀 내려받기</button></div>' +
     '<div class="card mt"><div class="row wrapf"><label class="f" style="margin:0;width:140px"><span>학기</span><select id="rcTerm">' + R.terms.map(t => '<option' + (t === R.term ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label>' +
     '<label class="f" style="margin:0"><span>시작일</span><input type="date" id="rcFrom" value="' + esc(f.from) + '"></label><label class="f" style="margin:0"><span>종료일</span><input type="date" id="rcTo" value="' + esc(f.to) + '"></label>' +
