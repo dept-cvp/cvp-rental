@@ -435,7 +435,7 @@ function userSignedIn(r) {
   MY.list = []; MY.loaded = false; store.set('seen', {});
   start();
 }
-function userSignedOut() { pjReset(); U.token = ''; ME = null; store.set('utoken', ''); MY.list = []; MY.loaded = false; if (MODE === 'user') go('login'); }
+function userSignedOut() { bootCacheClear(); pjReset(); U.token = ''; ME = null; store.set('utoken', ''); MY.list = []; MY.loaded = false; if (MODE === 'user') go('login'); }
 
 /* ═════════ 프로젝트 구분 (로그인 후 첫 화면) ═════════ */
 function viewProject(p) {
@@ -1999,15 +1999,63 @@ window.addEventListener('appinstalled', () => { toast('설치했습니다. 홈 �
 if ('serviceWorker' in navigator && !window.__RENTAL_DEMO) navigator.serviceWorker.register('sw.js').catch(() => { });
 let POLL = null;
 async function poll() { if (document.hidden || !B) return; if (MODE === 'user' && ME) await refreshMy(true); }
-async function start() {
-  try { B = await rpc('api_bootstrap', U.token); B.items = sortByCat(B.items, B.types); } catch (e) { viewFatal(e); return; }
-  LB = B.labels || {}; applyTheme();
-  if (!B.me) { U.token = ''; store.set('utoken', ''); ME = null; go('login'); return; }
-  ME = B.me; applyTheme();
+/* 빠른 시작: 지난번에 받은 앱 정보(품목·설정·내 정보)로 화면을 먼저 띄우고, 최신 내용은 뒤에서 받아 바꿉니다.
+   신청은 서버가 재고·규칙을 다시 확인하므로, 잠깐 보이는 지난 수량 때문에 잘못 접수되지는 않습니다. */
+const BOOT_CACHE_V = 1, BOOT_CACHE_DAYS = 14;
+function bootCacheGet() {
+  const c = store.get('bootCache', null);
+  if (!c || c.v !== BOOT_CACHE_V || !U.token || c.token !== U.token || !c.data || !c.data.me || !Array.isArray(c.data.types) || !Array.isArray(c.data.items)) return null;
+  if (!(Date.now() - (c.at || 0) < BOOT_CACHE_DAYS * 864e5)) return null;
+  return c.data;
+}
+function bootCacheSet(data) { if (data && data.me && U.token) store.set('bootCache', { v: BOOT_CACHE_V, token: U.token, at: Date.now(), data: data }); }
+function bootCacheClear() { store.set('bootCache', null); }
+let SYNC_T = null;
+function syncNote(state) { // wait: 1초가 넘으면 '업데이트 중' 표시 · done: 숨김 · fail: 실패 안내 후 5초 뒤 숨김
+  clearTimeout(SYNC_T);
+  const hide = () => { const el = $('#syncNote'); if (el) el.remove(); };
+  const show = (html, cls) => {
+    let el = $('#syncNote');
+    if (!el) { el = document.createElement('div'); el.id = 'syncNote'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+    el.className = 'syncnote' + (cls ? ' ' + cls : ''); el.innerHTML = html;
+  };
+  if (state === 'wait') SYNC_T = setTimeout(() => show('<span class="spin"></span>' + esc(L('sync.wait', '최신 내용으로 업데이트 중입니다.')), ''), 1000);
+  else if (state === 'fail') { show('⚠️ ' + esc(L('sync.fail', '최신 내용을 불러오지 못했습니다. 잠시 전 정보입니다.')), 'bad'); SYNC_T = setTimeout(hide, 5000); }
+  else hide();
+}
+function canRedraw() { // 학생이 입력 중이거나 창을 열어 둔 화면은 다시 그리지 않습니다.
+  if (['list', 'project'].indexOf(V.view) < 0) return false;
+  const m = $('#modal'); if (m && !m.hidden) return false;
+  const a = document.activeElement;
+  return !(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && $('#app').contains(a));
+}
+function useBoot(data, refreshOnly) {
+  B = data; B.items = sortByCat(B.items, B.types); LB = B.labels || {}; ME = B.me; applyTheme();
+  if (refreshOnly) { if (canRedraw()) render(); else renderNav(); return; }
   const h = location.hash.replace('#', '');
   if (['my', 'board', 'guide', 'cart', 'account'].indexOf(h) >= 0) go(h); else go('list', { typeId: (B.types[0] || {}).id });
+}
+async function start() {
+  const cached = bootCacheGet();
+  if (cached) { useBoot(cached, false); syncNote('wait'); }
+  let fresh = null;
+  try { fresh = await rpc('api_bootstrap', U.token); }
+  catch (e) {
+    if (!cached) { syncNote('done'); viewFatal(e); return; }
+    if (/AUTH_REQUIRED/.test(errMsg(e))) { syncNote('done'); userSignedOut(); return; }
+    syncNote('fail');
+  }
+  if (fresh) {
+    syncNote('done');
+    if (!fresh.me) {
+      bootCacheClear(); B = fresh; B.items = sortByCat(B.items, B.types); LB = B.labels || {}; applyTheme();
+      U.token = ''; store.set('utoken', ''); ME = null; go('login'); return;
+    }
+    bootCacheSet(fresh);
+    useBoot(fresh, !!cached);
+    showRestrictions();
+  }
   refreshMy(true);
-  showRestrictions();
   if (!POLL) POLL = setInterval(poll, ((B.settings && B.settings.pollSeconds) || 60) * 1000);
 }
 async function bootUser() {
