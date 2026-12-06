@@ -2010,8 +2010,10 @@ function bootCacheGet() {
 }
 function bootCacheSet(data) { if (data && data.me && U.token) store.set('bootCache', { v: BOOT_CACHE_V, token: U.token, at: Date.now(), data: data }); }
 function bootCacheClear() { store.set('bootCache', null); }
-let SYNC_T = null;
-function syncNote(state) { // wait: 1초가 넘으면 '업데이트 중' 표시 · done: 숨김 · fail: 실패 안내 후 5초 뒤 숨김
+let SYNC_T = null, SYNC_AT = 0;
+/* wait: 바로 '업데이트 중' 표시 · done: 최소 1.5초 보인 뒤 숨김 · fail: 실패 안내 후 5초 뒤 숨김
+   예전에는 1초가 지나야 보였기 때문에, 서버 응답이 빠른 PC(맥·윈도우)에서는 안내가 뜨지 않았습니다. 이제 모든 기기에서 같게 보입니다. */
+function syncNote(state) {
   clearTimeout(SYNC_T);
   const hide = () => { const el = $('#syncNote'); if (el) el.remove(); };
   const show = (html, cls) => {
@@ -2019,9 +2021,9 @@ function syncNote(state) { // wait: 1초가 넘으면 '업데이트 중' 표시 
     if (!el) { el = document.createElement('div'); el.id = 'syncNote'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
     el.className = 'syncnote' + (cls ? ' ' + cls : ''); el.innerHTML = html;
   };
-  if (state === 'wait') SYNC_T = setTimeout(() => show('<span class="spin"></span>' + esc(L('sync.wait', '최신 내용으로 업데이트 중입니다.')), ''), 1000);
-  else if (state === 'fail') { show('⚠️ ' + esc(L('sync.fail', '최신 내용을 불러오지 못했습니다. 잠시 전 정보입니다.')), 'bad'); SYNC_T = setTimeout(hide, 5000); }
-  else hide();
+  if (state === 'wait') { SYNC_AT = Date.now(); show('<span class="spin"></span>' + esc(L('sync.wait', '최신 내용으로 업데이트 중입니다.')), ''); }
+  else if (state === 'fail') { SYNC_AT = 0; show('⚠️ ' + esc(L('sync.fail', '최신 내용을 불러오지 못했습니다. 잠시 전 정보입니다.')), 'bad'); SYNC_T = setTimeout(hide, 5000); }
+  else { const left = SYNC_AT ? 1500 - (Date.now() - SYNC_AT) : 0; SYNC_AT = 0; if (left > 0) SYNC_T = setTimeout(hide, left); else hide(); }
 }
 function canRedraw() { // 학생이 입력 중이거나 창을 열어 둔 화면은 다시 그리지 않습니다.
   if (['list', 'project'].indexOf(V.view) < 0) return false;
