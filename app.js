@@ -2012,7 +2012,8 @@ function bootCacheSet(data) { if (data && data.me && U.token) store.set('bootCac
 function bootCacheClear() { store.set('bootCache', null); }
 let SYNC_T = null, SYNC_AT = 0;
 /* wait: 바로 '업데이트 중' 표시 · done: 최소 1.5초 보인 뒤 숨김 · fail: 실패 안내 후 5초 뒤 숨김
-   예전에는 1초가 지나야 보였기 때문에, 서버 응답이 빠른 PC(맥·윈도우)에서는 안내가 뜨지 않았습니다. 이제 모든 기기에서 같게 보입니다. */
+   예전에는 저장해 둔 화면이 있을 때만(이미 로그인해 둔 휴대폰 앱) 1초 뒤에 보였기 때문에, 막 로그인한 PC(맥·윈도우)에서는 뜨지 않았습니다.
+   이제 로그인 직후에도 바로 보이므로 모든 기기에서 같습니다. */
 function syncNote(state) {
   clearTimeout(SYNC_T);
   const hide = () => { const el = $('#syncNote'); if (el) el.remove(); };
@@ -2039,7 +2040,9 @@ function useBoot(data, refreshOnly) {
 }
 async function start() {
   const cached = bootCacheGet();
-  if (cached) { useBoot(cached, false); syncNote('wait'); }
+  if (cached) useBoot(cached, false);
+  // 다시 열 때(저장해 둔 화면)든, 처음 쓰는 기기에서 막 로그인했을 때든 같은 안내를 보입니다. 첫 화면의 '불러오는 중…'과는 겹치지 않게 합니다.
+  if (cached || (U.token && !$('#app > .loading'))) syncNote('wait');
   let fresh = null;
   try { fresh = await rpc('api_bootstrap', U.token); }
   catch (e) {
